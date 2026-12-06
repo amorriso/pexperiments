@@ -1,14 +1,53 @@
 # experiment-archive
 
-Add a small wrapper to an existing Python research script to archive each run:
-the script, its `.params.yaml`, registered inputs, derived files, outputs, and a
-hash manifest. Turn on `run-again` to compare with the previous completed run,
-reuse unchanged derived work, and rebuild only steps affected by changed inputs
-or parameters.
+Managing experiments is a pain in the arse. You run a script, wait hours for
+an intermediate file to be created, then realise you used the wrong parameter.
+Now you have to work out which part needs to run again, which expensive bits can
+be reused, and whether someone has changed a file since the last run. And where
+did the exact script and params go?
 
-The library is file based and has no database dependency. CSV and Parquet are
-supported table formats. Archives can be written to a local directory or an
-S3-compatible object store such as ECS.
+`experiment-archive` gives your research scripts a simple paradigm for inputs,
+intermediates, and outputs. Import it, wrap the experiment, and declare the
+files and parameters each expensive step depends on. It archives the script,
+params, inputs, cached intermediates, outputs, and hashes. Set `run-again: true`
+and it compares with the previous run, reuses what is still valid, and runs the
+steps affected by changes. CSV and Parquet support is available with the
+`tables` extra. Archives go to a directory or an S3-compatible bucket such as
+ECS. No database is required.
+
+## Put this in your script
+
+Give the script a sibling `script.params.yaml`, then import `experiments` and
+wrap the old analysis in `experiments.start(__file__)`. Register an input, turn
+an expensive intermediate into a `derive` step, and register the final output:
+
+```python
+from pathlib import Path
+import experiments
+
+with experiments.start(__file__) as run:
+    source = run.input("data.csv")
+
+    def build_features(destination: Path) -> None:
+        frame = experiments.read_table(source)
+        features = make_features(frame)  # your existing analysis code
+        experiments.write_table(features, destination)
+
+    features_file = run.derive(
+        "features", "features.parquet", build_features,
+        depends_on=["data.csv"],
+        params={"window": run.params_data["window"]},
+    )
+
+    report_file = make_report(features_file)  # the rest of your script
+    run.output(report_file)
+```
+
+The params file sits beside the script as `script.params.yaml`. Set
+`run-again: true` there when you want to run it again. The library checks hashes
+and the dependencies you declare to decide which `derive` steps can be reused.
+You keep your existing analysis functions; the change is the wrapper and the
+explicit connections between inputs, parameters, and expensive work.
 
 ## Install
 
@@ -31,7 +70,7 @@ summary. It uses a tiny synthetic dataset included with the repository.
 The script's sibling `mean_experiment.params.yaml` contains:
 
 ```yaml
-archive: runs
+archive: examples/runs
 run-again: true
 scale: 2.0
 minimum-adjusted-value: 4.0
