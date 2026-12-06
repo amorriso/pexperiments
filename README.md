@@ -49,6 +49,45 @@ and the dependencies you declare to decide which `derive` steps can be reused.
 You keep your existing analysis functions; the change is the wrapper and the
 explicit connections between inputs, parameters, and expensive work.
 
+## The usual steps in an experiment
+
+An experiment usually has a handful of familiar stages. Each one creates its
+own opportunities to lose track of what happened:
+
+1. **Choose the question and parameters.** Values get changed in code, copied
+   between notebooks, or buried in a long command. The sibling
+   `.params.yaml` keeps the run's named settings together, and the exact file is
+   archived with the script.
+2. **Gather the inputs.** A database query, CSV export, or Parquet file can
+   change between runs, and the script often records neither which input it
+   used nor which version. `run.input(...)` copies and hashes a file by default;
+   for database work, register the exported query result or other concrete
+   input artifact. Database access itself stays in your script and is optional.
+3. **Prepare and transform data.** Cleaning, joins, feature generation, and
+   other intermediates can take a long time to compute. Declare each costly
+   stage with `run.derive(...)`, its upstream files, and the YAML parameters it
+   actually uses. The library caches the result and hashes it.
+4. **Explore or fit.** Sweeps and model fitting may build on earlier stages.
+   Make each expensive stage a separate `derive` step. If a threshold changes,
+   only the steps that use it and their downstream dependents need to run
+   again. If an input or intermediate was edited, its hash no longer matches,
+   so that cached result is not reused.
+5. **Produce reports and outputs.** Plots, tables, model files, and summaries
+   are easy to overwrite or detach from the run that created them.
+   `run.output(...)` copies and hashes each registered result into the run
+   archive. CSV and Parquet files remain ordinary files that other tools can
+   read.
+6. **Review, rerun, or share the result.** Later, it is often unclear which
+   script, params, inputs, or intermediates produced a result, or what changed
+   when rerunning only part of the work. The manifest records hashes, parameter
+   changes, and reused/rebuilt steps. Set `run-again: true` to compare with the
+   latest complete run and keep each new run as its own archive.
+
+The library makes the experiment's file and parameter dependencies explicit.
+It does not guess dependencies hidden inside a function or database query: list
+the inputs and parameters each expensive step uses. That declaration is what
+lets it reuse valid work and explain why a step ran again.
+
 ## Install
 
 Install the formats and storage backends you need:
