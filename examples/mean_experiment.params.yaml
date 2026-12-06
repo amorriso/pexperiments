@@ -1,2 +1,4 @@
-experiment-name: synthetic-mean-demo
-description: Calculate a mean from a tiny synthetic CSV.
+archive: examples/runs
+run-again: true
+scale: 2.0
+minimum-adjusted-value: 4.0

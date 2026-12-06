@@ -1,31 +1,51 @@
-"""A tiny synthetic example of adapting an existing analysis script."""
+"""Synthetic CSV -> Parquet -> CSV experiment with incremental reruns."""
 
-import csv
-import json
 from pathlib import Path
 
 import experiments
 
 
 HERE = Path(__file__).resolve().parent
-PARAMS = HERE / "mean_experiment.params.yaml"
 
 
 def main() -> None:
-    with experiments.start(__file__, archive=HERE / "runs", params=PARAMS) as run:
-        source = run.input(HERE / "measurements.csv")
+    with experiments.start(__file__) as run:
+        source = run.input(HERE / "measurements.csv", name="measurements.csv")
         assert source is not None
 
-        def derive(destination: Path) -> None:
-            with source.open(newline="", encoding="utf-8") as incoming:
-                values = [float(row["measurement"]) for row in csv.DictReader(incoming)]
-            destination.write_text(json.dumps({"count": len(values), "mean": sum(values) / len(values)}) + "\n")
+        scale = run.params_data["scale"]
 
-        derived = run.cache_file("summary.json", derive)
-        output = HERE / "summary.json"
-        output.write_bytes(derived.read_bytes())
-        run.output(output)
-        print(f"Archived run at: {run.path}")
+        def prepare(destination: Path) -> None:
+            frame = experiments.read_table(source)
+            frame["adjusted"] = frame["measurement"] * scale
+            experiments.write_table(frame, destination)
+
+        prepared = run.derive(
+            "prepared-table", "prepared.parquet", prepare,
+            depends_on=["measurements.csv"], params={"scale": scale},
+        )
+
+        minimum = run.params_data["minimum-adjusted-value"]
+
+        def summarize(destination: Path) -> None:
+            frame = experiments.read_table(prepared)
+            selected = frame.loc[frame["adjusted"] >= minimum, "adjusted"]
+            summary = frame.iloc[:0].assign(
+                selected_rows=[len(selected)],
+                mean_adjusted=[float(selected.mean()) if len(selected) else None],
+            )
+            experiments.write_table(summary[["selected_rows", "mean_adjusted"]], destination)
+
+        summary_file = run.derive(
+            "summary-table", "summary.csv", summarize,
+            depends_on=[prepared], params={"minimum-adjusted-value": minimum},
+        )
+        run.output(summary_file, name="summary.csv")
+
+    print(f"Archive: {run.path}")
+    print(f"Parameter changes: {run.changes['params']}")
+    print(f"Reused: {run.reused_steps}")
+    print(f"Rebuilt: {run.rebuilt_steps}")
 
 
 if __name__ == "__main__":

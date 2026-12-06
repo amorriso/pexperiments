@@ -1,128 +1,230 @@
 # experiment-archive
 
-Small, opt-in run archives for ordinary Python research scripts. Add one
-context manager around an existing script; explicitly register the files that
-matter. A run keeps the script, its `.params.yaml`, a manifest, registered
-inputs, cached derived files and outputs together.
+Add a small wrapper to an existing Python research script to archive each run:
+the script, its `.params.yaml`, registered inputs, derived files, outputs, and a
+hash manifest. Turn on `run-again` to compare with the previous completed run,
+reuse unchanged derived work, and rebuild only steps affected by changed inputs
+or parameters.
 
-It has no database dependency. Inputs can be ordinary files, or a script can
-skip registering inputs entirely. The archive destination can be a local
-directory or an S3-compatible bucket, including ECS configured with its S3
-endpoint.
+The library is file based and has no database dependency. CSV and Parquet are
+supported table formats. Archives can be written to a local directory or an
+S3-compatible object store such as ECS.
 
-## Minimal adoption
+## Install
 
-Install locally with `python -m pip install -e .`, then give an existing script
-a sibling parameter file named `script.params.yaml`:
+Install the formats and storage backends you need:
+
+```bash
+python -m pip install 'experiment-archive[tables]'
+# For S3-compatible storage, including ECS:
+python -m pip install 'experiment-archive[tables,s3]'
+```
+
+The `tables` extra provides pandas and PyArrow for `.csv` and `.parquet` files.
+The S3 extra provides boto3.
+
+## Walk-through: first run and a selective rerun
+
+This example reads a CSV, creates a derived Parquet table, then creates a CSV
+summary. It uses a tiny synthetic dataset included with the repository.
+
+The script's sibling `mean_experiment.params.yaml` contains:
 
 ```yaml
-archive: ./experiment-runs
-input: data.csv
+archive: runs
+run-again: true
+scale: 2.0
+minimum-adjusted-value: 4.0
 ```
 
-Wrap the old body in the context manager and use one `run.input` and one
-`run.output` call:
+Run it from the repository root:
 
-```python
-from pathlib import Path
-import experiments  # module name is intentionally short
-
-with experiments.start(__file__, archive="./experiment-runs") as run:
-    source = run.input("data.csv")       # copied and checksummed by default
-    result = old_analysis_function(source)
-    result.to_csv("summary.csv", index=False)
-    run.output("summary.csv")            # archived with the run
+```bash
+python examples/mean_experiment.py
 ```
 
-`start` loads the matching params file automatically. Pass `params=...` to use
-another path. You can read `run.params_data` for the parsed YAML mapping. No
-database, decorator, framework, or rewrite of the analysis is needed.
-
-## Inputs, cache, and outputs
-
-```python
-with experiments.start(__file__, archive="./experiment-runs") as run:
-    raw = run.input("source.csv")
-    derived = run.cache_file("clean/derived.csv", build_derived, key="v1")
-    run.output("chart.png")
-    run.write_json("summary.json", {"rows": 100})
-```
-
-`cache_file(name, build, key=...)` gives `build` a destination path. The
-builder writes the file there. The default cache key uses the script hash,
-params hash, registered input hashes and artifact name; provide a key when
-your transformation has other dependencies. Reusing the same explicit
-`run_id` resumes a local run and reuses its cache. Resume fails closed if the
-script or params changed. Each run gets a unique ID by default.
-
-Registered inputs are copied into the archive by default. For a large file,
-`run.input(path, copy=False)` records its original path, size and SHA-256 without
-copying the bytes. This is a reference, not a portable copy. Use
-`optional=True` for genuinely optional files. Environment variables and
-database credentials are never captured automatically.
-
-The archive layout is plain files, so it can be inspected without this
-package:
+The CSV contains measurements `1.0`, `2.5`, and `3.5`. The script scales them
+to `2.0`, `5.0`, and `7.0`, writes the intermediate table as Parquet, filters
+values below `4.0`, and writes the summary as CSV. The first run reports both
+steps rebuilt:
 
 ```text
-<archive>/<run-id>/
+Parameter changes: {}
+Reused: []
+Rebuilt: ['prepared-table', 'summary-table']
+```
+
+The archive contains the inputs, the two cached derived tables, and the final
+output. The key files look like this:
+
+```text
+examples/runs/<run-id>/
   manifest.json
   source/script.py
   source/params.yaml
-  inputs/...
-  .cache/...
-  outputs/...
+  inputs/measurements.csv
+  .cache/prepared.parquet
+  .cache/summary.csv
+  outputs/summary.csv
 ```
 
-## ECS or other S3-compatible storage
+The summary file contains:
 
-Install the optional client and point the archive at a bucket:
+```csv
+selected_rows,mean_adjusted
+2,6.0
+```
+
+Now change only `minimum-adjusted-value` from `4.0` to `6.0` in the YAML and
+run the same command again. Since `run-again` is true, the library selects the
+latest complete run, compares parameter values and artifact hashes, and
+re-executes the script. The Parquet preparation step declares that it uses
+`scale`, but not the minimum threshold, so it is reused. The summary step uses
+the threshold, so it is rebuilt:
+
+```text
+Parameter changes: {'minimum-adjusted-value': {'before': 4.0, 'after': 6.0}}
+Reused: ['prepared-table']
+Rebuilt: ['summary-table']
+```
+
+The new archive retains both runs. Its summary is now:
+
+```csv
+selected_rows,mean_adjusted
+1,7.0
+```
+
+Change `scale` instead and both steps are rebuilt: the Parquet result changes,
+which changes the summary step's dependency hash. If an archived input or
+cached artifact has been edited, its SHA-256 no longer matches the previous
+manifest, so it is not trusted as a reusable cache entry. Modified artifacts
+are listed in `run.changes` and the new manifest. A modified output is
+regenerated when the script writes and registers that output again.
+
+## Adapting an existing script
+
+The intended migration is deliberately small: add the context manager, register
+the input, wrap expensive derived-file steps with `derive`, and register final
+outputs. The existing analysis functions can stay as they are.
+
+```python
+from pathlib import Path
+import experiments
+
+with experiments.start(__file__) as run:
+    raw = run.input("data.csv")
+
+    def build_features(destination: Path) -> None:
+        frame = experiments.read_table(raw)
+        features = make_features(frame)  # existing analysis code
+        experiments.write_table(features, destination)
+
+    features_path = run.derive(
+        "features", "features.parquet", build_features,
+        depends_on=["data.csv"],
+        params={"feature-window": run.params_data["feature-window"]},
+    )
+
+    report_path = create_report(features_path)  # existing analysis code
+    run.output(report_path)
+```
+
+The params file is discovered as `<script-stem>.params.yaml`; pass `params=...`
+to use another path. If `archive` is omitted from `start`, the library reads it
+from `archive` or `archive-location` in that YAML.
+
+`derive` declares the dependency graph. Every step should list the files it
+reads and the subset of YAML parameters it uses. A step's fingerprint includes
+the script hash, its declared dependency hashes, its declared params, and its
+version string. Downstream steps depend on the derived file hash. Changing a
+parameter only rebuilds steps that declare it, plus downstream steps whose
+inputs then change. Changing the script invalidates derived steps because the
+script hash is part of each fingerprint.
+
+Use `version="2"` on a derive step when its implementation changes but the
+script-level change is otherwise not meaningful to all steps. The source script
+is currently hashed globally, so any script edit conservatively invalidates
+all derived steps.
+
+## CSV and Parquet
+
+The table helpers use the file extension to select the format:
+
+```python
+frame = experiments.read_table("source.csv")
+experiments.write_table(frame, "derived.parquet")
+round_trip = experiments.read_table("derived.parquet")
+experiments.write_table(round_trip, "report.csv")
+```
+
+The archive stores both formats as regular files and hashes their exact bytes.
+You can also use your existing CSV or Parquet code; call `run.input`, `run.derive`,
+and `run.output` with those files to register them.
+
+## Archive locations
+
+Local directory:
+
+```python
+with experiments.start(__file__, archive="./experiment-runs") as run:
+    ...
+```
+
+S3-compatible bucket, including ECS:
 
 ```bash
-python -m pip install 'experiment-archive[s3]'
 export EXPERIMENT_ARCHIVE_S3_ENDPOINT_URL='https://ecs.example.invalid'
 ```
 
 ```python
-with experiments.start(
-    __file__, archive="s3://research-runs/team-a",
-) as run:
+with experiments.start(__file__, archive="s3://research-runs/team-a") as run:
     ...
 ```
 
-Credentials use the standard boto3 provider chain (environment, shared AWS
-config, or role). Pass `s3_endpoint_url=` to `start` instead of using the
-environment variable when preferred. The endpoint and credentials are not
-written to the manifest. S3-compatible uploads happen when the context exits;
-the local staging directory is retained for diagnosis and is not automatically
-deleted.
+Credentials use boto3's normal provider chain. The endpoint and credentials are
+not written into manifests. When `run-again: true`, the library finds the latest
+complete run under the given directory or bucket prefix. Local artifact hashes
+are checked directly; for S3, the stored SHA metadata is checked and any cache
+candidate is downloaded and re-hashed before reuse. The current run is uploaded
+to a new run prefix at context exit. The temporary local staging directory is
+kept for diagnosis and is not deleted automatically.
+
+## Manifest and change report
+
+Each run's `manifest.json` records its ID and timestamps, status, script and
+params hashes, parameter values and changes, registered artifacts, each
+artifact's size and SHA-256, dependency fingerprints, and which steps were
+reused or rebuilt. In Python, inspect the same rerun information with:
+
+```python
+run.changes
+run.reused_steps
+run.rebuilt_steps
+```
+
+Inputs are copied into the run by default. For a very large input,
+`run.input(path, copy=False)` records its source path, size and hash without
+copying bytes; that reference is not portable if the source file later moves.
+Use `optional=True` only for inputs that are truly optional.
+
+Parameter files are archived verbatim. Do not put passwords, API keys, or other
+secrets in params files. Environment variables are not captured automatically.
 
 ## phistory
 
-This library complements [phistory](https://github.com/amorriso/phistory):
-phistory records how a script was invoked; experiment-archive records the
-script, parameters and artifacts for a run. Both are optional and can be used
-together. Do not put secrets in command-line arguments or params files.
+This complements [phistory](https://github.com/amorriso/phistory): phistory
+records how a script was invoked; experiment-archive records the inputs and
+files produced by a run. They can be used together, but neither requires the
+other.
 
-## Example
+## Scope
 
-Install the package, then run the standalone synthetic example:
-
-```bash
-python -m pip install -e .
-python examples/mean_experiment.py
-```
-
-It creates `examples/runs/` from a small generated CSV. No private or external
-dataset is needed.
-
-## Current scope
-
-This first version focuses on transparent file-based provenance. It does not
-intercept arbitrary filesystem writes, capture database queries, serialize
-Python objects, or promise bit-for-bit reproducibility across machines. A
-script must register important inputs and outputs explicitly. S3 runs are
-published as immutable run prefixes; local runs support explicit-ID resume.
+This library does not intercept arbitrary filesystem writes or database
+queries. Register the files that matter and declare the dependencies that
+control reuse. The explicit dependency graph is what makes selective reruns
+understandable and reviewable. It does not promise bit-for-bit reproducibility
+across different machines or package environments.
 
 ## License
 

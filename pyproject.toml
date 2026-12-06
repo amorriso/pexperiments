@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "experiment-archive"
-version = "0.1.0"
+version = "0.2.0"
 description = "Small, opt-in run archives for Python research scripts"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,6 +12,7 @@ dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
 s3 = ["boto3>=1.34"]
+tables = ["pandas>=2.0", "pyarrow>=14"]
 
 [tool.setuptools.packages.find]
 include = ["experiments*"]
