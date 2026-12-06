@@ -100,6 +100,28 @@ python -m pip install 'experiment-archive[tables,s3]'
 The `tables` extra provides pandas and PyArrow for `.csv` and `.parquet` files.
 The S3 extra provides boto3.
 
+### Run the example from PyPI
+
+You do not need to clone the repository to try the packaged example:
+
+```bash
+python -m pip install 'experiment-archive[tables]'
+experiment-archive-demo
+```
+
+The command includes its own synthetic CSV and params file, writes an
+`experiment-runs/` archive in the current directory, and prints the run
+directory plus the steps it reused or rebuilt. Run it again with a changed
+threshold to see selective reuse:
+
+```bash
+experiment-archive-demo --minimum-adjusted-value 6.0
+```
+
+That reuses the Parquet preparation and rebuilds the CSV summary. Change
+`--scale` to rebuild both steps. Choose another local or S3-compatible archive
+with `--archive ./my-runs` or `--archive s3://bucket/prefix`.
+
 ## Walk-through: first run and a selective rerun
 
 This example reads a CSV, creates a derived Parquet table, then creates a CSV
