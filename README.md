@@ -15,40 +15,6 @@ steps affected by changes. CSV and Parquet support is available with the
 `tables` extra. Archives go to a directory or an S3-compatible bucket such as
 ECS. No database is required.
 
-## Put this in your script
-
-Give the script a sibling `script.params.yaml`, then import `experiments` and
-wrap the old analysis in `experiments.start(__file__)`. Register an input, turn
-an expensive intermediate into a `derive` step, and register the final output:
-
-```python
-from pathlib import Path
-import experiments
-
-with experiments.start(__file__) as run:
-    source = run.input("data.csv")
-
-    def build_features(destination: Path) -> None:
-        frame = experiments.read_table(source)
-        features = make_features(frame)  # your existing analysis code
-        experiments.write_table(features, destination)
-
-    features_file = run.derive(
-        "features", "features.parquet", build_features,
-        depends_on=["data.csv"],
-        params={"window": run.params_data["window"]},
-    )
-
-    report_file = make_report(features_file)  # the rest of your script
-    run.output(report_file)
-```
-
-The params file sits beside the script as `script.params.yaml`. Set
-`run-again: true` there when you want to run it again. The library checks hashes
-and the dependencies you declare to decide which `derive` steps can be reused.
-You keep your existing analysis functions; the change is the wrapper and the
-explicit connections between inputs, parameters, and expensive work.
-
 ## The usual steps in an experiment
 
 An experiment usually has a handful of familiar stages. Each one creates its
@@ -87,6 +53,40 @@ The library makes the experiment's file and parameter dependencies explicit.
 It does not guess dependencies hidden inside a function or database query: list
 the inputs and parameters each expensive step uses. That declaration is what
 lets it reuse valid work and explain why a step ran again.
+
+## Put this in your script
+
+Give the script a sibling `script.params.yaml`, then import `experiments` and
+wrap the old analysis in `experiments.start(__file__)`. Register an input, turn
+an expensive intermediate into a `derive` step, and register the final output:
+
+```python
+from pathlib import Path
+import experiments
+
+with experiments.start(__file__) as run:
+    source = run.input("data.csv")
+
+    def build_features(destination: Path) -> None:
+        frame = experiments.read_table(source)
+        features = make_features(frame)  # your existing analysis code
+        experiments.write_table(features, destination)
+
+    features_file = run.derive(
+        "features", "features.parquet", build_features,
+        depends_on=["data.csv"],
+        params={"window": run.params_data["window"]},
+    )
+
+    report_file = make_report(features_file)  # the rest of your script
+    run.output(report_file)
+```
+
+The params file sits beside the script as `script.params.yaml`. Set
+`run-again: true` there when you want to run it again. The library checks hashes
+and the dependencies you declare to decide which `derive` steps can be reused.
+You keep your existing analysis functions; the change is the wrapper and the
+explicit connections between inputs, parameters, and expensive work.
 
 ## Install
 
