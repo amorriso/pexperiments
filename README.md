@@ -183,29 +183,10 @@ regenerated when the script writes and registers that output again.
 
 The intended migration is deliberately small: add the context manager, register
 the input, wrap expensive derived-file steps with `derive`, and register final
-outputs. The existing analysis functions can stay as they are.
-
-```python
-from pathlib import Path
-import experiments
-
-with experiments.start(__file__) as run:
-    raw = run.input("data.csv")
-
-    def build_features(destination: Path) -> None:
-        frame = experiments.read_table(raw)
-        features = make_features(frame)  # existing analysis code
-        experiments.write_table(features, destination)
-
-    features_path = run.derive(
-        "features", "features.parquet", build_features,
-        depends_on=["data.csv"],
-        params={"feature-window": run.params_data["feature-window"]},
-    )
-
-    report_path = create_report(features_path)  # existing analysis code
-    run.output(report_path)
-```
+outputs. For a complete, runnable version of that pattern, start with
+[`examples/mean_experiment.py`](examples/mean_experiment.py) and its sibling
+params file. It defines every function it calls and uses the included sample
+CSV; replace its small calculation with the corresponding part of your script.
 
 The params file is discovered as `<script-stem>.params.yaml`; pass `params=...`
 to use another path. If `archive` is omitted from `start`, the library reads it
