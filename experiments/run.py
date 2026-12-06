@@ -185,7 +185,7 @@ class Run:
         List every upstream artifact that affects this output. ``params`` should contain only
         the YAML values this particular step uses so unrelated edits do not invalidate it.
         """
-        relative = _safe_name(name)
+        relative = _safe_name(output)
         dependency_state = []
         for dependency in depends_on:
             if isinstance(dependency, os.PathLike) or (isinstance(dependency, str) and Path(dependency).exists()):

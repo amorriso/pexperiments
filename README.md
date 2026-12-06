@@ -56,37 +56,36 @@ lets it reuse valid work and explain why a step ran again.
 
 ## Put this in your script
 
-Give the script a sibling `script.params.yaml`, then import `experiments` and
-wrap the old analysis in `experiments.start(__file__)`. Register an input, turn
-an expensive intermediate into a `derive` step, and register the final output:
+First, try the included working example. From the repository root, install the
+CSV and Parquet support and run the script:
 
-```python
-from pathlib import Path
-import experiments
-
-with experiments.start(__file__) as run:
-    source = run.input("data.csv")
-
-    def build_features(destination: Path) -> None:
-        frame = experiments.read_table(source)
-        features = make_features(frame)  # your existing analysis code
-        experiments.write_table(features, destination)
-
-    features_file = run.derive(
-        "features", "features.parquet", build_features,
-        depends_on=["data.csv"],
-        params={"window": run.params_data["window"]},
-    )
-
-    report_file = make_report(features_file)  # the rest of your script
-    run.output(report_file)
+```bash
+python -m pip install -e '.[tables]'
+python examples/mean_experiment.py
 ```
 
-The params file sits beside the script as `script.params.yaml`. Set
-`run-again: true` there when you want to run it again. The library checks hashes
-and the dependencies you declare to decide which `derive` steps can be reused.
-You keep your existing analysis functions; the change is the wrapper and the
-explicit connections between inputs, parameters, and expensive work.
+It reads [`measurements.csv`](examples/measurements.csv), creates a cached
+Parquet intermediate, then writes and archives a CSV summary. Its sibling
+[`mean_experiment.params.yaml`](examples/mean_experiment.params.yaml) is:
+
+```yaml
+archive: examples/runs
+run-again: true
+scale: 2.0
+minimum-adjusted-value: 4.0
+```
+
+The complete runnable script is [`mean_experiment.py`](examples/mean_experiment.py).
+The core pattern is to import `experiments`, wrap the script in
+`experiments.start(__file__)`, register its inputs, declare expensive
+intermediate steps with `run.derive(...)`, and register outputs with
+`run.output(...)`. The example uses only files in this repository and defines
+all of its own functions.
+
+For your own script, add a sibling `<script-stem>.params.yaml`. Set
+`run-again: true` when you want to compare with the previous complete run. Keep
+your analysis code; add the wrapper and declare the inputs and parameters each
+expensive step depends on.
 
 ## Install
 
