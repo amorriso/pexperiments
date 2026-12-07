@@ -56,36 +56,105 @@ lets it reuse valid work and explain why a step ran again.
 
 ## Put this in your script
 
-First, try the included working example. From the repository root, install the
-CSV and Parquet support and run the script:
+Here is a small experiment you can copy and run. Install CSV/Parquet support,
+save the Python as `experiment.py`, and save the YAML below as
+`experiment.params.yaml` in the same directory. The script creates its own
+tiny input CSV if it does not exist.
 
 ```bash
-python -m pip install -e '.[tables]'
-python examples/mean_experiment.py
+python -m pip install 'experiment-archive[tables]'
+python experiment.py
 ```
 
-It reads [`measurements.csv`](examples/measurements.csv), creates a cached
-Parquet intermediate, then writes and archives a CSV summary. Its sibling
-[`mean_experiment.params.yaml`](examples/mean_experiment.params.yaml) is:
+```python
+import csv
+from pathlib import Path
+
+import experiments
+
+
+HERE = Path(__file__).resolve().parent
+INPUT = HERE / "measurements.csv"
+
+
+def make_features(frame, scale):
+    """Create an intermediate table from the raw measurements."""
+    result = frame.copy()
+    result["adjusted"] = result["measurement"] * scale
+    return result
+
+
+def create_report(features, minimum):
+    """Summarise the rows that pass the configured threshold."""
+    selected = features.loc[features["adjusted"] >= minimum, "adjusted"]
+    return features.iloc[:0].assign(
+        selected_rows=[len(selected)],
+        mean_adjusted=[float(selected.mean()) if len(selected) else None],
+    )[["selected_rows", "mean_adjusted"]]
+
+
+def main():
+    if not INPUT.exists():
+        with INPUT.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["measurement"])
+            writer.writerows([[1.0], [2.5], [3.5]])
+
+    with experiments.start(__file__) as run:
+        raw = run.input(INPUT, name="measurements.csv")
+        scale = run.params_data["scale"]
+
+        def build_features(destination):
+            frame = experiments.read_table(raw)
+            features = make_features(frame, scale)
+            experiments.write_table(features, destination)
+
+        features_path = run.derive(
+            "features", "features.parquet", build_features,
+            depends_on=["measurements.csv"],
+            params={"scale": scale},
+        )
+
+        minimum = run.params_data["minimum-adjusted-value"]
+
+        def build_report(destination):
+            features = experiments.read_table(features_path)
+            report = create_report(features, minimum)
+            experiments.write_table(report, destination)
+
+        report_path = run.derive(
+            "report", "report.csv", build_report,
+            depends_on=[features_path],
+            params={"minimum-adjusted-value": minimum},
+        )
+        run.output(report_path, name="report.csv")
+
+    print(f"Archived run: {run.path}")
+    print(f"Reused steps: {run.reused_steps}")
+    print(f"Rebuilt steps: {run.rebuilt_steps}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The matching `experiment.params.yaml`:
 
 ```yaml
-archive: examples/runs
+archive: runs
 run-again: true
 scale: 2.0
 minimum-adjusted-value: 4.0
 ```
 
-The complete runnable script is [`mean_experiment.py`](examples/mean_experiment.py).
-The core pattern is to import `experiments`, wrap the script in
-`experiments.start(__file__)`, register its inputs, declare expensive
-intermediate steps with `run.derive(...)`, and register outputs with
-`run.output(...)`. The example uses only files in this repository and defines
-all of its own functions.
+Run `python experiment.py` again to reuse the Parquet features and report. Change
+`scale` to rebuild both steps; change only `minimum-adjusted-value` to reuse the
+features and rebuild the report. The input, both cached intermediates, report,
+script, params, and hashes are saved under `runs/<run-id>/`.
 
-For your own script, add a sibling `<script-stem>.params.yaml`. Set
-`run-again: true` when you want to compare with the previous complete run. Keep
-your analysis code; add the wrapper and declare the inputs and parameters each
-expensive step depends on.
+The repository also includes [`mean_experiment.py`](examples/mean_experiment.py)
+and an installed `experiment-archive-demo` command for trying the example
+without creating these files yourself.
 
 ## Install
 

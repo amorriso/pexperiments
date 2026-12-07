@@ -6,3 +6,4 @@ build/
 dist/
 examples/runs/
 examples/summary.json
+runs/
