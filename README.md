@@ -1,19 +1,20 @@
 # experiment-archive
 
-Managing experiments is a pain in the arse. You run a script, wait hours for
-an intermediate file to be created, then realise you used the wrong parameter.
-Now you have to work out which part needs to run again, which expensive bits can
-be reused, and whether someone has changed a file since the last run. And where
-did the exact script and params go?
+Managing experiments is hard. You **wait for hours for computationally derived
+intermediate states to be produced**, then realise you used the wrong
+parameter. Now you have to work out what needs to run again, which expensive
+results can be reused, whether someone changed an input or cache file, and
+where the exact script and params went.
 
 `experiment-archive` gives your research scripts a simple paradigm for inputs,
 intermediates, and outputs. Import it, wrap the experiment, and declare the
 files and parameters each expensive step depends on. It archives the script,
-params, inputs, cached intermediates, outputs, and hashes. Set `run-again: true`
-and it compares with the previous run, reuses what is still valid, and runs the
-steps affected by changes. CSV and Parquet support is available with the
-`tables` extra. Archives go to a directory or an S3-compatible bucket such as
-ECS. No database is required.
+params, inputs, cached intermediates, outputs, and hashes for **reproducibility**
+and **provenance**. Set `run-again: true` and it uses **content hashes** and
+**dependency tracking** to reuse valid work and perform **incremental reruns**
+of affected steps. CSV and Parquet support is available with the `tables` extra.
+Archives go to a directory or an S3-compatible bucket such as ECS. No database
+is required.
 
 ## The usual steps in an experiment
 
