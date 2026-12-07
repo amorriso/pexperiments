@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "experiment-archive"
-version = "0.2.2"
+version = "0.2.3"
 description = "Small, opt-in run archives for Python research scripts"
 readme = "README.md"
 requires-python = ">=3.10"
