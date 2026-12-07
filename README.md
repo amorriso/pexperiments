@@ -94,43 +94,66 @@ def create_report(features, minimum):
 
 
 def main():
+    # Create a small input file the first time, so this example runs on its own.
     if not INPUT.exists():
+        # Open the CSV path for writing without adding blank lines between rows.
         with INPUT.open("w", newline="", encoding="utf-8") as stream:
+            # Create a CSV writer for the synthetic measurements.
             writer = csv.writer(stream)
+            # Write the column name expected by make_features.
             writer.writerow(["measurement"])
+            # Add three sample measurements for the experiment.
             writer.writerows([[1.0], [2.5], [3.5]])
 
+    # Start a run archive and load the sibling experiment.params.yaml settings.
     with experiments.start(__file__) as run:
+        # Register the raw data so it is copied into the archive and hashed.
         raw = run.input(INPUT, name="measurements.csv")
+        # Read the scale value used by the feature-generation step.
         scale = run.params_data["scale"]
 
+        # Define how to build the Parquet intermediate if it cannot be reused.
         def build_features(destination):
+            # Read the registered CSV input into a data frame.
             frame = experiments.read_table(raw)
+            # Apply the feature transformation defined above.
             features = make_features(frame, scale)
+            # Write the derived features as Parquet at the requested cache path.
             experiments.write_table(features, destination)
 
+        # Reuse this intermediate only when its input, code, scale, and hash match.
         features_path = run.derive(
             "features", "features.parquet", build_features,
             depends_on=["measurements.csv"],
             params={"scale": scale},
         )
 
+        # Read the threshold used to select rows in the final report.
         minimum = run.params_data["minimum-adjusted-value"]
 
+        # Define how to build the CSV report from the cached Parquet features.
         def build_report(destination):
+            # Read the intermediate table, reusing the Parquet file when valid.
             features = experiments.read_table(features_path)
+            # Calculate the report values for this threshold.
             report = create_report(features, minimum)
+            # Write the report as CSV at the requested cache path.
             experiments.write_table(report, destination)
 
+        # Rebuild the report only if the features or its threshold changed.
         report_path = run.derive(
             "report", "report.csv", build_report,
             depends_on=[features_path],
             params={"minimum-adjusted-value": minimum},
         )
+        # Copy the final CSV to outputs/ and record its checksum in the manifest.
         run.output(report_path, name="report.csv")
 
+    # Show the archive directory created for this execution.
     print(f"Archived run: {run.path}")
+    # Show which cached steps were reused from the previous complete run.
     print(f"Reused steps: {run.reused_steps}")
+    # Show which steps ran their builder functions during this execution.
     print(f"Rebuilt steps: {run.rebuilt_steps}")
 
 
