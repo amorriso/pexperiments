@@ -3,22 +3,26 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "experiment-archive"
-version = "0.2.3"
-description = "Small, opt-in run archives for Python research scripts"
+name = "pexperiments"
+version = "0.3.0"
+description = "Reproducible experiment archives and incremental reruns for Python research"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/amorriso/pexperiments"
+Issues = "https://github.com/amorriso/pexperiments/issues"
 
 [project.optional-dependencies]
 s3 = ["boto3>=1.34"]
 tables = ["pandas>=2.0", "pyarrow>=14"]
 
 [project.scripts]
-experiment-archive-demo = "experiments.demo:main"
+pexperiments-demo = "pexperiments.demo:main"
 
 [tool.setuptools.packages.find]
-include = ["experiments*"]
+include = ["pexperiments*"]
 
 [tool.setuptools.package-data]
-experiments = ["demo.params.yaml", "demo_measurements.csv"]
+pexperiments = ["demo.params.yaml", "demo_measurements.csv"]

@@ -11,7 +11,7 @@ def _pandas():
     try:
         import pandas as pd
     except ImportError as exc:
-        raise RuntimeError("Install experiment-archive[tables] for CSV/Parquet table helpers") from exc
+        raise RuntimeError("Install pexperiments[tables] for CSV/Parquet table helpers") from exc
     return pd
 
 

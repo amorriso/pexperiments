@@ -2,23 +2,23 @@
 
 from pathlib import Path
 
-import experiments
+import pexperiments
 
 
 HERE = Path(__file__).resolve().parent
 
 
 def main() -> None:
-    with experiments.start(__file__) as run:
+    with pexperiments.start(__file__) as run:
         source = run.input(HERE / "measurements.csv", name="measurements.csv")
         assert source is not None
 
         scale = run.params_data["scale"]
 
         def prepare(destination: Path) -> None:
-            frame = experiments.read_table(source)
+            frame = pexperiments.read_table(source)
             frame["adjusted"] = frame["measurement"] * scale
-            experiments.write_table(frame, destination)
+            pexperiments.write_table(frame, destination)
 
         prepared = run.derive(
             "prepared-table", "prepared.parquet", prepare,
@@ -28,13 +28,13 @@ def main() -> None:
         minimum = run.params_data["minimum-adjusted-value"]
 
         def summarize(destination: Path) -> None:
-            frame = experiments.read_table(prepared)
+            frame = pexperiments.read_table(prepared)
             selected = frame.loc[frame["adjusted"] >= minimum, "adjusted"]
             summary = frame.iloc[:0].assign(
                 selected_rows=[len(selected)],
                 mean_adjusted=[float(selected.mean()) if len(selected) else None],
             )
-            experiments.write_table(summary[["selected_rows", "mean_adjusted"]], destination)
+            pexperiments.write_table(summary[["selected_rows", "mean_adjusted"]], destination)
 
         summary_file = run.derive(
             "summary-table", "summary.csv", summarize,

@@ -1,4 +1,4 @@
-"""Installed command-line demonstration for experiment-archive."""
+"""Installed command-line demonstration for pexperiments."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from pathlib import Path
 
 import yaml
 
-import experiments
+import pexperiments
 
 
 def main() -> None:
     # Create the command-line parser so users can customize the demo run.
-    parser = argparse.ArgumentParser(description="Run the synthetic experiment-archive demo")
+    parser = argparse.ArgumentParser(description="Run the synthetic pexperiments demo")
     # Let the caller send this run to a local directory or an S3-compatible bucket.
     parser.add_argument("--archive", help="Local archive directory or s3://bucket/prefix")
     # Let the caller change feature generation and observe downstream invalidation.
@@ -42,14 +42,14 @@ def main() -> None:
         params["minimum-adjusted-value"] = args.minimum_adjusted_value
 
     # Keep the overridden params file available while the run archives its copy.
-    with tempfile.TemporaryDirectory(prefix="experiment-archive-demo-") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="pexperiments-demo-") as temp_dir:
         # Write a temporary sibling-style params file containing the effective settings.
         params_file = Path(temp_dir) / "demo.params.yaml"
         # Use readable YAML so the archived params snapshot is easy to inspect.
         params_file.write_text(yaml.safe_dump(params, sort_keys=False), encoding="utf-8")
 
         # Start the run; this archives the script and params and checks prior run hashes.
-        with experiments.start(__file__, params=params_file) as run:
+        with pexperiments.start(__file__, params=params_file) as run:
             # Register and archive the bundled synthetic CSV input.
             source = run.input(package_dir / "demo_measurements.csv", name="measurements.csv")
             # Confirm the required bundled example input was found.
@@ -60,11 +60,11 @@ def main() -> None:
             # Define how to create the intermediate Parquet table when it must be rebuilt.
             def prepare(destination: Path) -> None:
                 # Load the registered CSV as a table.
-                frame = experiments.read_table(source)
+                frame = pexperiments.read_table(source)
                 # Calculate the scaled measurement column.
                 frame["adjusted"] = frame["measurement"] * scale
                 # Write the intermediate using the Parquet format from its suffix.
-                experiments.write_table(frame, destination)
+                pexperiments.write_table(frame, destination)
 
             # Reuse this cached step unless its input, scale, source script, or file hash changed.
             prepared = run.derive(
@@ -78,7 +78,7 @@ def main() -> None:
             # Define how to build the report from the prepared table when needed.
             def summarize(destination: Path) -> None:
                 # Load the cached Parquet intermediate.
-                frame = experiments.read_table(prepared)
+                frame = pexperiments.read_table(prepared)
                 # Select adjusted values at or above the configured threshold.
                 selected = frame.loc[frame["adjusted"] >= minimum, "adjusted"]
                 # Build the one-row report while preserving the table's data-frame type.
@@ -87,7 +87,7 @@ def main() -> None:
                     mean_adjusted=[float(selected.mean()) if len(selected) else None],
                 )
                 # Write the report as CSV based on the requested destination suffix.
-                experiments.write_table(summary[["selected_rows", "mean_adjusted"]], destination)
+                pexperiments.write_table(summary[["selected_rows", "mean_adjusted"]], destination)
 
             # Reuse this report only when its prepared table and threshold still match.
             summary_file = run.derive(

@@ -70,7 +70,7 @@ class Run:
         self._s3 = parsed.scheme == "s3"
         self._bucket = parsed.netloc if self._s3 else None
         self._prefix = parsed.path.strip("/") if self._s3 else ""
-        self._endpoint = s3_endpoint_url or os.environ.get("EXPERIMENT_ARCHIVE_S3_ENDPOINT_URL")
+        self._endpoint = s3_endpoint_url or os.environ.get("PEXPERIMENTS_S3_ENDPOINT_URL")
         self._client = None
         if self._s3:
             if not self._bucket:
@@ -79,7 +79,7 @@ class Run:
                 import boto3
                 from botocore.config import Config
             except ImportError as exc:
-                raise RuntimeError("Install experiment-archive[s3] to use an S3-compatible archive") from exc
+                raise RuntimeError("Install pexperiments[s3] to use an S3-compatible archive") from exc
             self._client = boto3.client(
                 "s3", endpoint_url=self._endpoint,
                 config=Config(s3={"addressing_style": "path"}),
@@ -105,7 +105,7 @@ class Run:
         self._integrity_changes = self._find_modified_artifacts()
         self._registered: dict[str, dict[str, Any]] = {}
         self._manifest: dict[str, Any] = {
-            "format": "experiment-archive-v2", "run_id": self.run_id,
+            "format": "pexperiments-run-v1", "run_id": self.run_id,
             "started_at": self.started_at, "status": "RUNNING", "artifacts": [],
             "script_name": self.script.name, "script_identity": self._script_identity,
             "script_sha256": self._script_hash, "params_sha256": self._params_hash,

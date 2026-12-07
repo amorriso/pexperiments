@@ -1,4 +1,4 @@
-# experiment-archive
+# pexperiments
 
 Managing experiments is hard. You **wait for hours for computationally derived
 intermediate states to be produced**, then realise you used the wrong
@@ -6,7 +6,7 @@ parameter. Now you have to work out what needs to run again, which expensive
 results can be reused, whether someone changed an input or cache file, and
 where the exact script and params went.
 
-`experiment-archive` gives your research scripts a simple paradigm for inputs,
+`pexperiments` gives your research scripts a simple paradigm for inputs,
 intermediates, and outputs. Import it, wrap the experiment, and declare the
 files and parameters each expensive step depends on. It archives the script,
 params, inputs, cached intermediates, outputs, and hashes for **reproducibility**
@@ -63,7 +63,7 @@ save the Python as `experiment.py`, and save the YAML below as
 tiny input CSV if it does not exist.
 
 ```bash
-python -m pip install 'experiment-archive[tables]'
+python -m pip install 'pexperiments[tables]'
 python experiment.py
 ```
 
@@ -71,7 +71,7 @@ python experiment.py
 import csv
 from pathlib import Path
 
-import experiments
+import pexperiments
 
 
 HERE = Path(__file__).resolve().parent
@@ -107,7 +107,7 @@ def main():
             writer.writerows([[1.0], [2.5], [3.5]])
 
     # Start a run archive and load the sibling experiment.params.yaml settings.
-    with experiments.start(__file__) as run:
+    with pexperiments.start(__file__) as run:
         # Register the raw data so it is copied into the archive and hashed.
         raw = run.input(INPUT, name="measurements.csv")
         # Read the scale value used by the feature-generation step.
@@ -116,11 +116,11 @@ def main():
         # Define how to build the Parquet intermediate if it cannot be reused.
         def build_features(destination):
             # Read the registered CSV input into a data frame.
-            frame = experiments.read_table(raw)
+            frame = pexperiments.read_table(raw)
             # Apply the feature transformation defined above.
             features = make_features(frame, scale)
             # Write the derived features as Parquet at the requested cache path.
-            experiments.write_table(features, destination)
+            pexperiments.write_table(features, destination)
 
         # Reuse this intermediate only when its input, code, scale, and hash match.
         features_path = run.derive(
@@ -135,11 +135,11 @@ def main():
         # Define how to build the CSV report from the cached Parquet features.
         def build_report(destination):
             # Read the intermediate table, reusing the Parquet file when valid.
-            features = experiments.read_table(features_path)
+            features = pexperiments.read_table(features_path)
             # Calculate the report values for this threshold.
             report = create_report(features, minimum)
             # Write the report as CSV at the requested cache path.
-            experiments.write_table(report, destination)
+            pexperiments.write_table(report, destination)
 
         # Rebuild the report only if the features or its threshold changed.
         report_path = run.derive(
@@ -177,7 +177,7 @@ features and rebuild the report. The input, both cached intermediates, report,
 script, params, and hashes are saved under `runs/<run-id>/`.
 
 The repository also includes [`mean_experiment.py`](examples/mean_experiment.py)
-and an installed `experiment-archive-demo` command for trying the example
+and an installed `pexperiments-demo` command for trying the example
 without creating these files yourself.
 
 ## Install
@@ -185,9 +185,9 @@ without creating these files yourself.
 Install the formats and storage backends you need:
 
 ```bash
-python -m pip install 'experiment-archive[tables]'
+python -m pip install 'pexperiments[tables]'
 # For S3-compatible storage, including ECS:
-python -m pip install 'experiment-archive[tables,s3]'
+python -m pip install 'pexperiments[tables,s3]'
 ```
 
 The `tables` extra provides pandas and PyArrow for `.csv` and `.parquet` files.
@@ -198,8 +198,8 @@ The S3 extra provides boto3.
 You do not need to clone the repository to try the packaged example:
 
 ```bash
-python -m pip install 'experiment-archive[tables]'
-experiment-archive-demo
+python -m pip install 'pexperiments[tables]'
+pexperiments-demo
 ```
 
 The command includes its own synthetic CSV and params file, writes an
@@ -208,7 +208,7 @@ directory plus the steps it reused or rebuilt. Run it again with a changed
 threshold to see selective reuse:
 
 ```bash
-experiment-archive-demo --minimum-adjusted-value 6.0
+pexperiments-demo --minimum-adjusted-value 6.0
 ```
 
 That reuses the Parquet preparation and rebuilds the CSV summary. Change
@@ -325,10 +325,10 @@ all derived steps.
 The table helpers use the file extension to select the format:
 
 ```python
-frame = experiments.read_table("source.csv")
-experiments.write_table(frame, "derived.parquet")
-round_trip = experiments.read_table("derived.parquet")
-experiments.write_table(round_trip, "report.csv")
+frame = pexperiments.read_table("source.csv")
+pexperiments.write_table(frame, "derived.parquet")
+round_trip = pexperiments.read_table("derived.parquet")
+pexperiments.write_table(round_trip, "report.csv")
 ```
 
 The archive stores both formats as regular files and hashes their exact bytes.
@@ -340,18 +340,18 @@ and `run.output` with those files to register them.
 Local directory:
 
 ```python
-with experiments.start(__file__, archive="./experiment-runs") as run:
+with pexperiments.start(__file__, archive="./experiment-runs") as run:
     ...
 ```
 
 S3-compatible bucket, including ECS:
 
 ```bash
-export EXPERIMENT_ARCHIVE_S3_ENDPOINT_URL='https://ecs.example.invalid'
+export PEXPERIMENTS_S3_ENDPOINT_URL='https://ecs.example.invalid'
 ```
 
 ```python
-with experiments.start(__file__, archive="s3://research-runs/team-a") as run:
+with pexperiments.start(__file__, archive="s3://research-runs/team-a") as run:
     ...
 ```
 
@@ -387,7 +387,7 @@ secrets in params files. Environment variables are not captured automatically.
 ## phistory
 
 This complements [phistory](https://github.com/amorriso/phistory): phistory
-records how a script was invoked; experiment-archive records the inputs and
+records how a script was invoked; pexperiments records the inputs and
 files produced by a run. They can be used together, but neither requires the
 other.
 
