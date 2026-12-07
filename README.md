@@ -1,10 +1,8 @@
 # pexperiments
 
-Managing experiments is hard. You **wait for hours for computationally derived
-intermediate states to be produced**, then realise you used the wrong
-parameter. Now you have to work out what needs to run again, which expensive
-results can be reused, whether someone changed an input or cache file, and
-where the exact script and params went.
+**Never worry about losing track of an experiment again.** Keep its inputs,
+parameters, costly intermediates, and outputs together—and rerun only the steps
+affected by a change.
 
 `pexperiments` gives your research scripts a simple paradigm for inputs,
 intermediates, and outputs. Import it, wrap the experiment, and declare the
