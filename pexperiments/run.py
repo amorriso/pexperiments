@@ -154,8 +154,11 @@ class Run:
         self._manifest["status"] = "FAILED" if exc_type else "COMPLETE"
         if exc:
             self._manifest["error"] = {"type": exc_type.__name__}
-        self._write_manifest()
-        self._publish()
+        try:
+            self._write_manifest()
+            self._publish()
+        finally:
+            shutil.rmtree(self._scratch, ignore_errors=True)
         return False
 
     def shared_cache(self, location, *, s3_endpoint_url=None):

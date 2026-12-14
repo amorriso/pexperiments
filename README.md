@@ -442,8 +442,10 @@ builds a new revision while retaining the damaged revision for audit. A damaged
 manifest requires administrative investigation or a new artifact name.
 
 The builder writes one regular file to the supplied path. The returned object
-contains `path`, `revision`, `sha256` and `metadata`. Its path is local to the
-run and remote objects are downloaded on demand. The run manifest records the
+contains `path`, `revision`, `sha256` and `metadata`. Treat the path as
+read-only. Filesystem artifacts are read directly from shared storage. Remote
+objects are downloaded to run scratch storage and removed after the run. The
+run manifest records the
 consumed revision and cache location. Add that path to a derived step's
 `depends_on` to track the revision and verify the file remains intact. The
 consumer remains responsible for validating the data format and declaring

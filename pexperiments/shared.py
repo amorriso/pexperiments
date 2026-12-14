@@ -183,7 +183,14 @@ class SharedCache:
     def _read_revision(self, name, revision, schema, params, *, register=True):
         metadata = self._read_manifest(name, revision, schema, params)
         key = self._key(name, f'revisions/{revision}/payload')
-        target = self.run.path / '.shared' / revision / 'payload'
+        if not self.s3:
+            if not key.is_file() or key.stat().st_size != metadata['size_bytes'] or _sha256(key) != metadata['sha256']:
+                raise SharedArtifactIntegrityError(f'{name}: missing or corrupt payload for {revision}')
+            artifact = SharedArtifact(key, revision, metadata['sha256'], metadata)
+            if register:
+                self._register(artifact)
+            return artifact
+        target = self.run._scratch / 'shared' / revision / 'payload'
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(f".{uuid.uuid4().hex}.tmp")
         try:

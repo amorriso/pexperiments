@@ -109,6 +109,20 @@ class SharedCacheTests(unittest.TestCase):
                                   build=lambda path: path.write_text('complete'))
             self.assertEqual(result.path.read_text(), 'complete')
 
+    def test_shared_payload_is_not_copied_into_run_archive(self):
+        with self.run_context() as run:
+            artifact = run.shared_cache(self.shared).derive(
+                name='large', schema='v1', producer='v1',
+                build=lambda path: path.write_text('payload'))
+            run_path, local_path = run.path, artifact.path
+            self.assertFalse(local_path.is_relative_to(run_path))
+            self.assertEqual(local_path.read_text(), 'payload')
+        self.assertFalse((run_path / '.shared').exists())
+        if isinstance(self.shared, str):
+            self.assertFalse(local_path.exists())
+        else:
+            self.assertTrue(local_path.exists())
+
     def test_batch_reuses_without_invoking_builders(self):
         with self.run_context() as run:
             cache = run.shared_cache(self.shared)
@@ -175,6 +189,7 @@ class S3SharedCacheTests(SharedCacheTests):
             cache = run.shared_cache(self.shared)
             with self.assertRaises(SharedArtifactMissing):
                 cache.require(name='x', schema='v1')
+
             result = cache.derive(name='x', schema='v1', producer='v1', build=lambda p: p.write_text('data'))
             with self.assertRaises(SharedArtifactIncompatible):
                 cache.require(name='x', schema='v2')
@@ -182,6 +197,21 @@ class S3SharedCacheTests(SharedCacheTests):
                 Key=cache._key('x', f'revisions/{result.revision}/payload'), Body=b'damaged')
             with self.assertRaises(SharedArtifactIntegrityError):
                 cache.require(name='x', schema='v1')
+
+    def test_s3_run_archive_does_not_upload_shared_payload(self):
+        import boto3
+        with Run(self.script, archive='s3://shared-bucket/runs', params=self.params) as run:
+            artifact = run.shared_cache(self.shared).derive(
+                name='remote', schema='v1', producer='v1',
+                build=lambda path: path.write_text('payload'))
+            scratch_path = artifact.path
+            run_id = run.run_id
+            self.assertEqual(scratch_path.read_text(), 'payload')
+        self.assertFalse(scratch_path.exists())
+        objects = boto3.client('s3').list_objects_v2(
+            Bucket='shared-bucket', Prefix=f'runs/{run_id}/').get('Contents', [])
+        self.assertTrue(objects)
+        self.assertFalse(any('/shared/' in item['Key'] or '/payload' in item['Key'] for item in objects))
 
     def test_lost_lease_cannot_publish(self):
         import time
