@@ -196,12 +196,14 @@ class Run:
 
     def derive(self, name: str, output: str | os.PathLike[str],
                build: Callable[[Path], Any], depends_on: Iterable[str | os.PathLike[str]] = (),
-               params: Mapping[str, Any] | None = None, version: str = "1") -> Path:
+               params: Mapping[str, Any] | None = None, version: str = "1",
+               force: bool = False) -> Path:
         """Create a file artifact, reusing it if its code, declared params and inputs still match.
 
         ``depends_on`` accepts registered input names or paths returned by ``input``/``derive``.
         List every upstream artifact that affects this output. ``params`` should contain only
         the YAML values this particular step uses so unrelated edits do not invalidate it.
+        Set ``force=True`` to rebuild while retaining its normal fingerprint for later reuse.
         """
         relative = _safe_name(output)
         dependency_state = self._dependency_state(depends_on)
@@ -213,7 +215,7 @@ class Run:
         dependency_names = {item.get("name") for item in dependency_state}
         archive_metadata_changed = any(name in self._integrity_changes for name in ("source", "parameters"))
         changed_dependency = bool(dependency_names.intersection(self._integrity_changes))
-        if (previous and previous.get("fingerprint") == fingerprint and
+        if (not force and previous and previous.get("fingerprint") == fingerprint and
                 not archive_metadata_changed and not changed_dependency and
                 self._previous_artifact_is_intact(previous)):
             prior_path = self._materialize_previous(previous)
@@ -243,13 +245,15 @@ class Run:
                     build: Callable[[Any], Any],
                     params: Callable[[Any], Mapping[str, Any]] | Mapping[str, Any] | None = None,
                     depends_on: Iterable[str | os.PathLike[str]] = (),
-                    version: str = "1", max_workers: int = 1) -> dict[Any, Path]:
+                    version: str = "1", max_workers: int = 1,
+                    force: bool = False) -> dict[Any, Path]:
         """Build or reuse many independent file artifacts with bounded concurrency.
 
         ``build(item)`` may return bytes, text, or a path to a file. Reusable
         artifacts are resolved before builders are called, so expensive work is
         not scheduled for cache hits. Each completed artifact is checkpointed
-        immediately and can be reused after an interrupted run.
+        immediately and can be reused after an interrupted run. ``force=True``
+        rebuilds each item without changing its fingerprint for the next run.
         """
         if max_workers < 1:
             raise ValueError("max_workers must be positive")
@@ -267,7 +271,8 @@ class Run:
             fingerprint = self._fingerprint(dependency_state, item_params, version)
             previous = self._old_artifacts.get(f"cache:{item_name}")
             can_reuse = (
-                previous is not None
+                not force
+                and previous is not None
                 and previous.get("fingerprint") == fingerprint
                 and not any(key in self._integrity_changes for key in ("source", "parameters"))
                 and not {dependency.get("name") for dependency in dependency_state}.intersection(

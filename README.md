@@ -314,6 +314,11 @@ parameter only rebuilds steps that declare it, plus downstream steps whose
 inputs then change. Changing the script invalidates derived steps because the
 script hash is part of each fingerprint.
 
+Pass `force=True` to `derive` or `derive_many` when mutable source data must be
+read again even though the declared configuration is unchanged. The rebuilt
+artifact keeps its normal fingerprint, so a later run can reuse the refreshed
+result without another forced rebuild.
+
 Use `version="2"` on a derive step when its implementation changes but the
 script-level change is otherwise not meaningful to all steps. The source script
 is currently hashed globally, so any script edit conservatively invalidates

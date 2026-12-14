@@ -73,6 +73,48 @@ class DeriveManyTests(unittest.TestCase):
         self.assertEqual(second.rebuilt_steps, ["item-2"])
         second.__exit__(None, None, None)
 
+    def test_forced_rebuild_is_reused_by_the_next_normal_run(self):
+        with Run(self.script, params=self.params) as first:
+            self._derive(first, [1, 2], lambda item: str(item * 2))
+
+        forced = Run(self.script, params=self.params)
+        rebuilt = []
+        watermark = forced.write_json("source-watermarks.json", {"last-id": 10})
+        forced.derive_many(
+            [1, 2], name=lambda item: f"item-{item}",
+            output=lambda item: f"items/{item}.txt",
+            build=lambda item: rebuilt.append(item) or str(item * 10),
+            params=lambda item: {"item": item, "scale": 2},
+            depends_on=[watermark], max_workers=2, force=True,
+        )
+        self.assertEqual(rebuilt, [1, 2])
+        self.assertEqual(set(forced.rebuilt_steps), {"item-1", "item-2"})
+        forced.__exit__(None, None, None)
+
+        resumed = Run(self.script, params=self.params)
+        untouched = []
+        artifacts = self._derive(resumed, [1, 2],
+                                 lambda item: untouched.append(item) or "wrong")
+        self.assertEqual(untouched, [])
+        self.assertEqual([artifacts[item].read_text() for item in (1, 2)], ["10", "20"])
+        self.assertEqual(set(resumed.reused_steps), {"item-1", "item-2"})
+        resumed.__exit__(None, None, None)
+
+    def test_single_artifact_force_preserves_fingerprint(self):
+        with Run(self.script, params=self.params) as first:
+            first.derive("value", "value.txt", lambda path: path.write_text("first"))
+
+        forced = Run(self.script, params=self.params)
+        forced.derive("value", "value.txt", lambda path: path.write_text("second"), force=True)
+        self.assertEqual(forced.rebuilt_steps, ["value"])
+        forced.__exit__(None, None, None)
+
+        resumed = Run(self.script, params=self.params)
+        path = resumed.derive("value", "value.txt", lambda target: target.write_text("wrong"))
+        self.assertEqual(path.read_text(), "second")
+        self.assertEqual(resumed.reused_steps, ["value"])
+        resumed.__exit__(None, None, None)
+
 
 if __name__ == "__main__":
     unittest.main()
