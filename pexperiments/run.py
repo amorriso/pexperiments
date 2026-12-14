@@ -11,6 +11,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urlparse
 
@@ -67,7 +68,8 @@ class Run:
             raise ValueError("'run-again' must be a YAML true/false value")
         self.run_again = run_again_value
         self.run_id = run_id or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
-        self.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.started_at_ns = time.time_ns()
+        self.started_at = datetime.fromtimestamp(self.started_at_ns / 1_000_000_000, timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
         parsed = urlparse(str(archive))
         self._s3 = parsed.scheme == "s3"
         self._bucket = parsed.netloc if self._s3 else None
@@ -110,7 +112,8 @@ class Run:
         self._manifest_lock = threading.RLock()
         self._manifest: dict[str, Any] = {
             "format": "pexperiments-run-v1", "run_id": self.run_id,
-            "started_at": self.started_at, "status": "RUNNING", "artifacts": [],
+            "started_at": self.started_at, "started_at_ns": self.started_at_ns,
+            "status": "RUNNING", "artifacts": [],
             "script_name": self.script.name, "script_identity": self._script_identity,
             "script_sha256": self._script_hash, "params_sha256": self._params_hash,
             "params": self.params_data, "params_changes": self._params_diff(),
@@ -367,7 +370,17 @@ class Run:
                         candidates.append({"manifest": data, "s3_prefix": key[:-len("manifest.json")]})
         if not candidates:
             return None
-        candidates.sort(key=lambda item: item["manifest"].get("started_at", ""))
+        def started_order(item):
+            manifest = item["manifest"]
+            if isinstance(manifest.get("started_at_ns"), int):
+                return manifest["started_at_ns"]
+            try:
+                return int(datetime.fromisoformat(
+                    manifest.get("started_at", "").replace("Z", "+00:00")
+                ).timestamp() * 1_000_000_000)
+            except (TypeError, ValueError, OverflowError):
+                return 0
+        candidates.sort(key=started_order)
         return candidates[-1]
 
     @staticmethod

@@ -76,3 +76,23 @@ class DeriveManyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PreviousRunOrderingTests(unittest.TestCase):
+    def test_latest_run_wins_when_all_start_in_same_second(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = root / 'experiment.py'
+            script.write_text('# stable\n')
+            params = root / 'params.yaml'
+            params.write_text(yaml.safe_dump({'archive': str(root/'runs'), 'run-again': True}))
+            first_ns = 1800000000100000000
+            previous_id = None
+            for index in range(4):
+                with patch('pexperiments.run.time.time_ns', return_value=first_ns + index * 1000):
+                    with Run(script, params=params) as run:
+                        self.assertEqual(run.changes['previous_run_id'], previous_id)
+                        run.derive('value', 'value', lambda path: path.write_text('cached'))
+                        if index:
+                            self.assertEqual(run.reused_steps, ['value'])
+                        previous_id = run.run_id
