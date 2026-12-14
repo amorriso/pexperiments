@@ -6,8 +6,10 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urlparse
@@ -104,6 +106,7 @@ class Run:
         self._old_artifacts = self._artifact_map(self._previous["manifest"]) if self._previous else {}
         self._integrity_changes = self._find_modified_artifacts()
         self._registered: dict[str, dict[str, Any]] = {}
+        self._manifest_lock = threading.RLock()
         self._manifest: dict[str, Any] = {
             "format": "pexperiments-run-v1", "run_id": self.run_id,
             "started_at": self.started_at, "status": "RUNNING", "artifacts": [],
@@ -119,6 +122,8 @@ class Run:
         if copy_source:
             self._copy_source(self.script, "source/script.py", "source")
             self._copy_source(self.params_file, "source/params.yaml", "parameters")
+        self._checkpoint([item["path"] for item in self._manifest["artifacts"]
+                          if item.get("path")])
 
     @property
     def changes(self) -> dict[str, Any]:
@@ -174,6 +179,7 @@ class Run:
                   "sha256": digest, "fingerprint": digest}
         self._manifest["artifacts"].append(record)
         self._registered[logical_name] = record
+        self._checkpoint([relative] if relative else [])
         return archived
 
     def derive(self, name: str, output: str | os.PathLike[str],
@@ -186,20 +192,8 @@ class Run:
         the YAML values this particular step uses so unrelated edits do not invalidate it.
         """
         relative = _safe_name(output)
-        dependency_state = []
-        for dependency in depends_on:
-            if isinstance(dependency, os.PathLike) or (isinstance(dependency, str) and Path(dependency).exists()):
-                dep_path = Path(dependency).resolve()
-                if not dep_path.is_file():
-                    raise FileNotFoundError(dep_path)
-                dependency_state.append({"name": dep_path.name, "sha256": _sha256(dep_path)})
-            elif str(dependency) in self._registered:
-                record = self._registered[str(dependency)]
-                dependency_state.append({"name": str(dependency), "sha256": record["sha256"]})
-            else:
-                raise KeyError(f"Unknown dependency {dependency!r}; register it with run.input first")
-        fingerprint = _json_hash({"script": self._script_hash, "version": version,
-                                  "dependencies": dependency_state, "params": params or {}})
+        dependency_state = self._dependency_state(depends_on)
+        fingerprint = self._fingerprint(dependency_state, params, version)
         destination = self._cache_dir / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         previous = self._old_artifacts.get(f"cache:{name}")
@@ -229,7 +223,83 @@ class Run:
                   "params": _jsonable(dict(params or {})), "reused": reused}
         self._manifest["artifacts"].append(record)
         self._registered[name] = record
+        self._checkpoint([record["path"]])
         return destination
+
+    def derive_many(self, items: Iterable[Any], *, name: Callable[[Any], str],
+                    output: Callable[[Any], str | os.PathLike[str]],
+                    build: Callable[[Any], Any],
+                    params: Callable[[Any], Mapping[str, Any]] | Mapping[str, Any] | None = None,
+                    depends_on: Iterable[str | os.PathLike[str]] = (),
+                    version: str = "1", max_workers: int = 1) -> dict[Any, Path]:
+        """Build or reuse many independent file artifacts with bounded concurrency.
+
+        ``build(item)`` may return bytes, text, or a path to a file. Reusable
+        artifacts are resolved before builders are called, so expensive work is
+        not scheduled for cache hits. Each completed artifact is checkpointed
+        immediately and can be reused after an interrupted run.
+        """
+        if max_workers < 1:
+            raise ValueError("max_workers must be positive")
+        items = list(items)
+        if len({name(item) for item in items}) != len(items):
+            raise ValueError("derive_many artifact names must be unique")
+        common_dependencies = self._dependency_state(depends_on)
+        results: dict[Any, Path] = {}
+        pending = []
+        for item in items:
+            item_name = name(item)
+            relative = _safe_name(output(item))
+            item_params = params(item) if callable(params) else params or {}
+            dependency_state = list(common_dependencies)
+            fingerprint = self._fingerprint(dependency_state, item_params, version)
+            previous = self._old_artifacts.get(f"cache:{item_name}")
+            can_reuse = (
+                previous is not None
+                and previous.get("fingerprint") == fingerprint
+                and not any(key in self._integrity_changes for key in ("source", "parameters"))
+                and not {dependency.get("name") for dependency in dependency_state}.intersection(
+                    self._integrity_changes)
+                and self._previous_artifact_is_intact(previous)
+            )
+            destination = self._cache_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            reused = False
+            if can_reuse:
+                old_path = self._materialize_previous(previous)
+                if old_path:
+                    shutil.copy2(old_path, destination)
+                    reused = True
+            if reused:
+                record = self._cache_record(item_name, destination, fingerprint,
+                                            dependency_state, item_params, True)
+                self._register_cache_record(record)
+                results[item] = destination
+            else:
+                pending.append((item, item_name, destination, fingerprint,
+                                dependency_state, item_params))
+
+        failures = []
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {}
+            for entry in pending:
+                futures[executor.submit(build, entry[0])] = entry
+            for future in as_completed(futures):
+                item, item_name, destination, fingerprint, dependency_state, item_params = futures[future]
+                try:
+                    built = future.result()
+                    self._write_derived_value(destination, built)
+                    if not destination.is_file():
+                        raise RuntimeError(f"Builder for {item_name!r} did not create an artifact")
+                    record = self._cache_record(item_name, destination, fingerprint,
+                                                dependency_state, item_params, False)
+                    self._register_cache_record(record)
+                    results[item] = destination
+                except Exception as error:
+                    failures.append(error)
+        if failures:
+            raise failures[0]
+        return results
 
     def cache_file(self, name: str, build: Callable[[Path], Any], key: str | None = None,
                    depends_on: Iterable[str | os.PathLike[str]] = (),
@@ -255,6 +325,7 @@ class Run:
                   "sha256": digest, "fingerprint": digest}
         self._manifest["artifacts"].append(record)
         self._registered[record["logical_name"]] = record
+        self._checkpoint([record["path"]])
         return target
 
     def write_json(self, name: str, value: Any) -> Path:
@@ -272,7 +343,7 @@ class Run:
                     data = json.loads(manifest_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                if (data.get("status") == "COMPLETE" and
+                if (data.get("status") in {"COMPLETE", "FAILED", "RUNNING"} and
                         data.get("script_identity") == self._script_identity):
                     candidates.append({"manifest": data, "local_dir": manifest_path.parent})
         else:
@@ -285,7 +356,7 @@ class Run:
                     if not key.endswith("/manifest.json"):
                         continue
                     data = json.loads(self._client.get_object(Bucket=self._bucket, Key=key)["Body"].read())
-                    if (data.get("status") == "COMPLETE" and
+                    if (data.get("status") in {"COMPLETE", "FAILED", "RUNNING"} and
                             data.get("script_identity") == self._script_identity):
                         candidates.append({"manifest": data, "s3_prefix": key[:-len("manifest.json")]})
         if not candidates:
@@ -367,9 +438,81 @@ class Run:
             "path": name, "size_bytes": target.stat().st_size, "sha256": digest,
             "fingerprint": digest})
 
+    def _fingerprint(self, dependency_state: list[dict[str, Any]],
+                     params: Mapping[str, Any] | None, version: str) -> str:
+        return _json_hash({"script": self._script_hash, "version": version,
+                           "dependencies": dependency_state, "params": params or {}})
+
+    def _dependency_state(self, dependencies: Iterable[str | os.PathLike[str]]) -> list[dict[str, Any]]:
+        state = []
+        for dependency in dependencies:
+            if isinstance(dependency, os.PathLike) or (
+                    isinstance(dependency, str) and Path(dependency).exists()):
+                dep_path = Path(dependency).resolve()
+                if not dep_path.is_file():
+                    raise FileNotFoundError(dep_path)
+                state.append({"name": dep_path.name, "sha256": _sha256(dep_path)})
+            elif str(dependency) in self._registered:
+                record = self._registered[str(dependency)]
+                state.append({"name": str(dependency), "sha256": record["sha256"]})
+            else:
+                raise KeyError(f"Unknown dependency {dependency!r}; register it with run.input first")
+        return state
+
+    @staticmethod
+    def _write_derived_value(destination: Path, value: Any) -> None:
+        if isinstance(value, bytes):
+            destination.write_bytes(value)
+        elif isinstance(value, str):
+            destination.write_text(value, encoding="utf-8")
+        elif isinstance(value, os.PathLike):
+            shutil.copy2(value, destination)
+        else:
+            raise TypeError("derive_many builders must return bytes, text, or a file path")
+
+    def _cache_record(self, name: str, destination: Path, fingerprint: str,
+                      dependency_state: list[dict[str, Any]],
+                      params: Mapping[str, Any] | None, reused: bool) -> dict[str, Any]:
+        return {"role": "cache", "logical_name": name,
+                "path": destination.relative_to(self._work).as_posix(),
+                "size_bytes": destination.stat().st_size, "sha256": _sha256(destination),
+                "fingerprint": fingerprint, "dependencies": dependency_state,
+                "params": _jsonable(dict(params or {})), "reused": reused}
+
+    def _register_cache_record(self, record: dict[str, Any]) -> None:
+        with self._manifest_lock:
+            self._manifest["artifacts"].append(record)
+            self._manifest["reused" if record["reused"] else "rebuilt"].append(
+                record["logical_name"])
+            self._registered[record["logical_name"]] = record
+            self._checkpoint([record["path"]])
+
+    def _checkpoint(self, paths: Iterable[str] = ()) -> None:
+        with self._manifest_lock:
+            self._manifest["checkpointed_at"] = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            self._write_manifest()
+            if self._s3:
+                self._publish_checkpoint(paths)
+
+    def _publish_checkpoint(self, paths: Iterable[str]) -> None:
+        assert self._client is not None
+        prefix = "/".join(part for part in (self._prefix, self.run_id) if part)
+        relative_paths = {"manifest.json", *paths}
+        for relative in relative_paths:
+            file = self._work / _safe_name(relative)
+            if not file.is_file():
+                continue
+            key = "/".join(part for part in (prefix, relative) if part)
+            self._client.upload_file(str(file), self._bucket, key,
+                                     ExtraArgs={"Metadata": {"sha256": _sha256(file)}})
+
     def _write_manifest(self) -> None:
-        (self._work / "manifest.json").write_text(
-            json.dumps(self._manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        target = self._work / "manifest.json"
+        temporary = target.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(self._manifest, indent=2, sort_keys=True) + "\n",
+                             encoding="utf-8")
+        os.replace(temporary, target)
 
     def _publish(self) -> None:
         if not self._s3:
@@ -388,7 +531,8 @@ def start(script: str | os.PathLike[str], archive: str | os.PathLike[str] | None
           copy_source: bool = True, s3_endpoint_url: str | None = None) -> Run:
     """Start a run. Archive may be a local directory or ``s3://bucket/prefix``.
 
-    With ``run-again: true`` in the params YAML, the latest complete archive under
-    that location is diffed and intact, fingerprint-matching derived artifacts are reused.
+    With ``run-again: true`` in the params YAML, the latest checkpointed archive
+    under that location is diffed and intact, fingerprint-matching derived
+    artifacts are reused, including artifacts from an interrupted run.
     """
     return Run(script, archive, params, run_id, copy_source, s3_endpoint_url)

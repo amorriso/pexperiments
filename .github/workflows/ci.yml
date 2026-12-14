@@ -27,6 +27,8 @@ jobs:
         run: |
           pexperiments-demo --archive "$RUNNER_TEMP/pexperiments-runs"
           pexperiments-demo --archive "$RUNNER_TEMP/pexperiments-runs" --minimum-adjusted-value 6.0
+      - name: Test interrupted-run recovery and batch derivation
+        run: python -m unittest discover -s tests -v
       - name: Build and validate distributions
         run: |
           python -m build

@@ -46,7 +46,8 @@ own opportunities to lose track of what happened:
    script, params, inputs, or intermediates produced a result, or what changed
    when rerunning only part of the work. The manifest records hashes, parameter
    changes, and reused/rebuilt steps. Set `run-again: true` to compare with the
-   latest complete run and keep each new run as its own archive.
+   latest checkpointed run, including an interrupted run, and keep each new
+   run as its own archive.
 
 The library makes the experiment's file and parameter dependencies explicit.
 It does not guess dependencies hidden inside a function or database query: list
@@ -150,7 +151,7 @@ def main():
 
     # Show the archive directory created for this execution.
     print(f"Archived run: {run.path}")
-    # Show which cached steps were reused from the previous complete run.
+    # Show which cached steps were reused from the previous run.
     print(f"Reused steps: {run.reused_steps}")
     # Show which steps ran their builder functions during this execution.
     print(f"Rebuilt steps: {run.rebuilt_steps}")
@@ -267,7 +268,7 @@ selected_rows,mean_adjusted
 
 Now change only `minimum-adjusted-value` from `4.0` to `6.0` in the YAML and
 run the same command again. Since `run-again` is true, the library selects the
-latest complete run, compares parameter values and artifact hashes, and
+latest checkpointed run, compares parameter values and artifact hashes, and
 re-executes the script. The Parquet preparation step declares that it uses
 `scale`, but not the minimum threshold, so it is reused. The summary step uses
 the threshold, so it is rebuilt:
@@ -355,7 +356,8 @@ with pexperiments.start(__file__, archive="s3://research-runs/team-a") as run:
 
 Credentials use boto3's normal provider chain. The endpoint and credentials are
 not written into manifests. When `run-again: true`, the library finds the latest
-complete run under the given directory or bucket prefix. Local artifact hashes
+checkpointed run under the given directory or bucket prefix, including a run
+that ended before its context manager completed. Local artifact hashes
 are checked directly; for S3, the stored SHA metadata is checked and any cache
 candidate is downloaded and re-hashed before reuse. The current run is uploaded
 to a new run prefix at context exit. The temporary local staging directory is
@@ -373,6 +375,13 @@ run.changes
 run.reused_steps
 run.rebuilt_steps
 ```
+
+The manifest is atomically checkpointed after each input, derived artifact, and
+output is registered. If a process stops unexpectedly, the next run can reuse
+completed artifacts from that interrupted run. `derive_many` applies the same
+dependency and hash checks to independent artifacts. It checks the cache before
+calling builders, limits concurrent builders with `max_workers`, and
+checkpoints each completed artifact as it finishes.
 
 Inputs are copied into the run by default. For a very large input,
 `run.input(path, copy=False)` records its source path, size and hash without

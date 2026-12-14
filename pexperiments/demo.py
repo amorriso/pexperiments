@@ -99,7 +99,7 @@ def main() -> None:
 
         # Show where the archived run was saved (or its local staging directory for S3).
         print(f"Archive: {run.path}")
-        # Show which YAML values differed from the previous completed run.
+        # Show which YAML values differed from the previous checkpointed run.
         print(f"Parameter changes: {run.changes['params']}")
         # List cached steps whose hashes and declared dependencies allowed reuse.
         print(f"Reused: {run.reused_steps}")
