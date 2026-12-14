@@ -18,8 +18,6 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from filelock import FileLock, Timeout
-
 from .run import _json_hash, _jsonable, _safe_name, _sha256
 
 
@@ -99,6 +97,25 @@ class SharedCache:
             if getattr(exc, 'response', {}).get('Error', {}).get('Code') in ('NoSuchKey', '404', 'NotFound'):
                 return None, None
             raise
+
+    def _pointer(self, name):
+        """Return the latest committed pointer and a generation/ETag."""
+        if self.s3:
+            return self._get(self._key(name, 'current.json'))
+        directory = self._key(name, 'commits')
+        try:
+            generations = [int(item.stem) for item in directory.iterdir()
+                           if item.is_file() and re.fullmatch(r'[0-9]{20}\.json', item.name)]
+        except FileNotFoundError:
+            generations = []
+        if generations:
+            generation = max(generations)
+            raw, _ = self._get(directory / f'{generation:020d}.json')
+            if raw is None:
+                raise SharedArtifactIntegrityError(f'{name}: committed pointer is missing')
+            return raw, generation
+        raw, _ = self._get(self._key(name, 'current.json'))
+        return raw, 0
 
     def _put_immutable(self, key, data):
         if not self.s3:
@@ -230,7 +247,7 @@ class SharedCache:
             return self._read_revision(name, revision, schema, params)
         deadline = time.monotonic() + 60
         while True:
-            raw, _ = self._get(self._key(name, 'current.json'))
+            raw, _ = self._pointer(name)
             if raw is not None:
                 try:
                     pointer = json.loads(raw)
@@ -245,7 +262,7 @@ class SharedCache:
             elif not self.s3:
                 # Wait for a local builder that may already hold the lock.
                 with self._lock(name):
-                    raw, _ = self._get(self._key(name, 'current.json'))
+                    raw, _ = self._pointer(name)
                 if raw is not None:
                     continue
                 raise SharedArtifactMissing(f'{name}: no current revision')
@@ -263,11 +280,7 @@ class SharedCache:
         if not schema or not producer:
             raise ValueError("schema and producer are required")
         with self._lock(name) as lease:
-            pointer_key = self._key(name, "current.json")
-            if self.s3:
-                raw = lease.previous
-            else:
-                raw, _ = self._get(pointer_key)
+            raw = lease.previous
             if raw is not None:
                 try:
                     revision = json.loads(raw)["revision"]
@@ -323,17 +336,7 @@ class SharedCache:
                     if not equivalent:
                         raise
                 self._read_revision(name, revision, schema, params, register=False)
-                pointer = json.dumps({"revision": revision}, sort_keys=True).encode()
-                if self.s3:
-                    lease.publish(revision)
-                else:
-                    pointer_key.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = pointer_key.with_name(f".current-{uuid.uuid4().hex}.tmp")
-                    try:
-                        temporary.write_bytes(pointer)
-                        os.replace(temporary, pointer_key)
-                    finally:
-                        temporary.unlink(missing_ok=True)
+                lease.publish(revision)
                 return self._read_revision(name, revision, schema, params)
 
     def derive_many(self, items, *, contract, build, max_workers=1):
@@ -367,15 +370,138 @@ class SharedCache:
             finally:
                 lease.close()
             return
-        lockfile = self._key(name, ".lock")
-        lockfile.parent.mkdir(parents=True, exist_ok=True)
-        lock = FileLock(str(lockfile), timeout=60)
+        lease = _FilesystemLease(self, name)
+        lease.acquire()
         try:
-            with lock:
-                yield
-        except Timeout as exc:
-            raise TimeoutError(f"{name}: timed out waiting for shared artifact") from exc
+            yield lease
+        finally:
+            lease.close()
 
+
+
+class _FilesystemLease:
+    """Cross-host directory lease with append-only, fenced publication."""
+
+    stale_seconds = 120
+    heartbeat_seconds = 20
+    wait_seconds = 60
+
+    def __init__(self, cache, name):
+        self.cache, self.name = cache, name
+        self.directory = cache._key(name, '.lease')
+        self.owner = 'owner-' + uuid.uuid4().hex
+        self.token = self.directory / self.owner
+        self.stop = threading.Event()
+        self.lost = False
+        self.previous = None
+        self.generation = 0
+        self.thread = None
+
+    def acquire(self):
+        self.directory.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            try:
+                self.directory.mkdir()
+            except FileExistsError:
+                self._reclaim_if_stale()
+            else:
+                try:
+                    # Multiple owner tokens can only arise from a process that
+                    # resumed after its empty directory was reclaimed.
+                    self.token.write_text(self.owner, encoding='ascii')
+                    self._ensure_owned()
+                    self.previous, self.generation = self.cache._pointer(self.name)
+                    self.thread = threading.Thread(target=self._renew, daemon=True)
+                    self.thread.start()
+                    return
+                except Exception:
+                    self._release()
+                    raise
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'{self.name}: timed out waiting for shared artifact')
+            time.sleep(.1)
+
+    def _ensure_owned(self):
+        try:
+            owners = [p.name for p in self.directory.iterdir() if p.name.startswith('owner-')]
+            if self.lost or owners != [self.owner] or not self.token.is_file():
+                raise SharedArtifactError(f'{self.name}: lost publication lease')
+        except FileNotFoundError as exc:
+            raise SharedArtifactError(f'{self.name}: lost publication lease') from exc
+
+    def _renew(self):
+        while not self.stop.wait(self.heartbeat_seconds):
+            try:
+                self._ensure_owned()
+                os.utime(self.token, None)
+            except (OSError, SharedArtifactError):
+                self.lost = True
+                return
+
+    def _reclaim_if_stale(self):
+        try:
+            owners = [p for p in self.directory.iterdir() if p.name.startswith('owner-')]
+            directory_mtime = self.directory.stat().st_mtime
+            heartbeat = max((p.stat().st_mtime for p in owners), default=directory_mtime)
+            if time.time() - heartbeat <= self.stale_seconds:
+                return
+            marker = self.directory / '.reclaim'
+            try:
+                fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(fd)
+            except FileExistsError:
+                # A crashed reclaimer may leave its marker behind. Its age is
+                # independent of the owner's heartbeat.
+                if time.time() - marker.stat().st_mtime > self.stale_seconds:
+                    marker.unlink(missing_ok=True)
+                return
+            # The marker prevents a normal owner from removing this directory
+            # while the recovery winner checks and renames it.
+            owners = [p for p in self.directory.iterdir() if p.name.startswith('owner-')]
+            heartbeat = max((p.stat().st_mtime for p in owners), default=directory_mtime)
+            if time.time() - heartbeat <= self.stale_seconds:
+                marker.unlink(missing_ok=True)
+                return
+            stale = self.directory.with_name('.stale-' + uuid.uuid4().hex)
+            os.rename(self.directory, stale)
+            shutil.rmtree(stale, ignore_errors=True)
+        except FileNotFoundError:
+            return
+
+    def publish(self, revision):
+        self._ensure_owned()
+        directory = self.cache._key(self.name, 'commits')
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / f'{self.generation + 1:020d}.json'
+        temporary = directory / ('.commit-' + uuid.uuid4().hex)
+        try:
+            with temporary.open('xb') as stream:
+                stream.write(json.dumps({'revision': revision}, sort_keys=True).encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            self._ensure_owned()
+            try:
+                # Exactly one writer can create the next generation, even if
+                # a stale writer resumes after its lease was reclaimed.
+                os.link(temporary, destination)
+            except FileExistsError as exc:
+                raise SharedArtifactError(f'{self.name}: concurrent publication; retry') from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _release(self):
+        self.token.unlink(missing_ok=True)
+        try:
+            self.directory.rmdir()
+        except (FileNotFoundError, OSError):
+            pass
+
+    def close(self):
+        self.stop.set()
+        if self.thread:
+            self.thread.join()
+        self._release()
 
 
 class _S3Lease:

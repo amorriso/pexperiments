@@ -152,6 +152,83 @@ class SharedCacheTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(len({item.revision for item in results}), 1)
 
+    def test_expired_filesystem_lease_fences_old_writer(self):
+        if isinstance(self.shared, str):
+            self.skipTest('filesystem lease test')
+        import os
+        import time
+        from pexperiments.shared import _FilesystemLease, SharedArtifactError
+        with self.run_context() as run:
+            cache = run.shared_cache(self.shared)
+            old = _FilesystemLease(cache, 'stale')
+            old.acquire()
+            old.stop.set()
+            old.thread.join()
+            past = time.time() - 300
+            os.utime(old.token, (past, past))
+            new = _FilesystemLease(cache, 'stale')
+            new.acquire()
+            try:
+                with self.assertRaises(SharedArtifactError):
+                    old.publish('a' * 64)
+                new.publish('b' * 64)
+                raw, generation = cache._pointer('stale')
+                self.assertEqual(json.loads(raw)['revision'], 'b' * 64)
+                self.assertEqual(generation, 1)
+            finally:
+                old.close()
+                new.close()
+
+    def test_abandoned_empty_filesystem_lease_is_recovered(self):
+        if isinstance(self.shared, str):
+            self.skipTest('filesystem lease test')
+        import os
+        import time
+        from pexperiments.shared import _FilesystemLease
+        with self.run_context() as run:
+            cache = run.shared_cache(self.shared)
+            directory = cache._key('empty', '.lease')
+            directory.mkdir(parents=True)
+            past = time.time() - 300
+            os.utime(directory, (past, past))
+            lease = _FilesystemLease(cache, 'empty')
+            lease.acquire()
+            lease.close()
+            self.assertFalse(directory.exists())
+
+    def test_stale_generation_cannot_replace_a_newer_commit(self):
+        if isinstance(self.shared, str):
+            self.skipTest('filesystem lease test')
+        from pexperiments.shared import _FilesystemLease, SharedArtifactError
+        with self.run_context() as run:
+            cache = run.shared_cache(self.shared)
+            first = cache.derive(name='fenced', schema='v1', producer='v1',
+                                 build=lambda p: p.write_text('committed'))
+            lease = _FilesystemLease(cache, 'fenced')
+            lease.acquire()
+            try:
+                lease.generation = 0  # Simulate a writer that observed an older pointer.
+                with self.assertRaises(SharedArtifactError):
+                    lease.publish('a' * 64)
+            finally:
+                lease.close()
+            self.assertEqual(cache.require(name='fenced', schema='v1').revision, first.revision)
+
+    def test_legacy_current_pointer_can_be_read_and_refreshed(self):
+        if isinstance(self.shared, str):
+            self.skipTest('filesystem lease test')
+        with self.run_context() as run:
+            cache = run.shared_cache(self.shared)
+            first = cache.derive(name='legacy', schema='v1', producer='v1',
+                                 build=lambda p: p.write_text('old'))
+            old_pointer = self.shared / 'legacy' / 'commits' / '00000000000000000001.json'
+            old_pointer.replace(self.shared / 'legacy' / 'current.json')
+            self.assertEqual(cache.require(name='legacy', schema='v1').revision, first.revision)
+            second = cache.derive(name='legacy', schema='v1', producer='v1', refresh=True,
+                                  build=lambda p: p.write_text('new'))
+            self.assertEqual(cache.require(name='legacy', schema='v1').revision, second.revision)
+            self.assertEqual(cache.require(name='legacy', schema='v1', revision=first.revision).path.read_text(), 'old')
+
 class S3SharedCacheTests(SharedCacheTests):
     def setUp(self):
         import os

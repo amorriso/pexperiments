@@ -451,8 +451,13 @@ consumed revision and cache location. Add that path to a derived step's
 consumer remains responsible for validating the data format and declaring
 source dependencies accurately.
 
-Filesystem publication uses a per-name lock and immutable files. S3 publication
-uses conditional updates and a renewable lease. Store large objects within the
+Filesystem publication uses renewable directory leases and atomic hard-link
+creation for each committed pointer. The shared filesystem must provide
+cross-client atomic directory creation and hard links, and hosts should have
+synchronized clocks. Upgrade every concurrent writer to version 0.4.3 or
+later; earlier versions use advisory filesystem locks that may not coordinate
+across hosts. S3 publication uses conditional updates and a renewable lease.
+Store large objects within the
 size limit supported by a single S3 PutObject request. The cache retains old
 revisions and does not automatically delete them. `run-again` controls
 run-local derived results independently of explicit shared-cache reads.

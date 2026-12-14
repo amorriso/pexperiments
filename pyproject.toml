@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pexperiments"
-version = "0.4.2"
+version = "0.4.3"
 description = "Reproducible experiment archives and incremental reruns for Python research"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "amorriso" }]
-dependencies = ["PyYAML>=6.0", "filelock>=3.13"]
+dependencies = ["PyYAML>=6.0"]
 keywords = ["experiment tracking", "reproducibility", "data science", "research"]
 classifiers = [
   "Development Status :: 4 - Beta",
