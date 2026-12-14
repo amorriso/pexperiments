@@ -409,3 +409,48 @@ across different machines or package environments.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Shared artifacts across experiments
+
+Use a shared cache for an input produced once and consumed by independent
+experiments. Choose a filesystem path or an `s3://bucket/prefix` location. For
+S3, install `pexperiments[s3]` and configure standard AWS credentials. A shared
+cache is independent of the archive configured for each run.
+
+```python
+with pexperiments.start(__file__) as run:
+    cache = run.shared_cache(run.params_data["shared-cache"])
+    contract = {"name": "measurements/2026", "schema": "measurements/1",
+                "params": {"year": 2026}}
+    history = cache.derive(**contract, producer="export/1",
+                           dependencies={"source-version": "2026-01"},
+                           build=lambda path: path.write_text("a,b\n1,2\n"))
+    result = run.derive("summary", "summary.txt",
+                        build=lambda path: path.write_text(history.path.read_text()),
+                        depends_on=[history.path])
+```
+
+A different script can use `cache.require(**contract, revision=revision)` to
+read an exact revision. Save the revision in a dataset manifest if later runs
+must reproduce the same inputs. Without `revision`, `require` selects the
+current revision. It never calls a builder. Both operations check the schema,
+parameters and content checksum. A missing, incompatible or corrupt artifact
+raises an exception. A changed producer or dependency requires an explicit
+`refresh=True` on `derive`. Refresh retains previous immutable revisions.
+If a payload is damaged but its manifest is intact, `repair=True` explicitly
+builds a new revision while retaining the damaged revision for audit. A damaged
+manifest requires administrative investigation or a new artifact name.
+
+The builder writes one regular file to the supplied path. The returned object
+contains `path`, `revision`, `sha256` and `metadata`. Its path is local to the
+run and remote objects are downloaded on demand. The run manifest records the
+consumed revision and cache location. Add that path to a derived step's
+`depends_on` to track the revision and verify the file remains intact. The
+consumer remains responsible for validating the data format and declaring
+source dependencies accurately.
+
+Filesystem publication uses a per-name lock and immutable files. S3 publication
+uses conditional updates and a renewable lease. Store large objects within the
+size limit supported by a single S3 PutObject request. The cache retains old
+revisions and does not automatically delete them. `run-again` controls
+run-local derived results independently of explicit shared-cache reads.

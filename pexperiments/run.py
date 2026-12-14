@@ -106,6 +106,7 @@ class Run:
         self._old_artifacts = self._artifact_map(self._previous["manifest"]) if self._previous else {}
         self._integrity_changes = self._find_modified_artifacts()
         self._registered: dict[str, dict[str, Any]] = {}
+        self._shared_paths: dict[str, dict[str, Any]] = {}
         self._manifest_lock = threading.RLock()
         self._manifest: dict[str, Any] = {
             "format": "pexperiments-run-v1", "run_id": self.run_id,
@@ -153,6 +154,11 @@ class Run:
         self._write_manifest()
         self._publish()
         return False
+
+    def shared_cache(self, location, *, s3_endpoint_url=None):
+        """Open an explicitly located cache shared across experiment runs."""
+        from .shared import SharedCache
+        return SharedCache(self, location, s3_endpoint_url=s3_endpoint_url)
 
     def input(self, path: str | os.PathLike[str], name: str | None = None,
               copy: bool = True, optional: bool = False) -> Path | None:
@@ -451,7 +457,14 @@ class Run:
                 dep_path = Path(dependency).resolve()
                 if not dep_path.is_file():
                     raise FileNotFoundError(dep_path)
-                state.append({"name": dep_path.name, "sha256": _sha256(dep_path)})
+                shared = self._shared_paths.get(str(dep_path))
+                digest = _sha256(dep_path)
+                if shared:
+                    if digest != shared["sha256"]:
+                        raise ValueError(f"Shared artifact was modified: {shared['name']}")
+                    state.append({**shared, "sha256": digest})
+                else:
+                    state.append({"name": dep_path.name, "sha256": digest})
             elif str(dependency) in self._registered:
                 record = self._registered[str(dependency)]
                 state.append({"name": str(dependency), "sha256": record["sha256"]})
