@@ -115,6 +115,41 @@ class DeriveManyTests(unittest.TestCase):
         self.assertEqual(resumed.reused_steps, ["value"])
         resumed.__exit__(None, None, None)
 
+    def test_manifest_explains_rebuild_and_reuse(self):
+        with Run(self.script, params=self.params) as first:
+            first.derive("value", "value.txt", lambda path: path.write_text("first"),
+                         params={"scale": 2}, version="1")
+        self.assertEqual(first._manifest["artifacts"][-1]["rebuild_reasons"], ["new_artifact"])
+
+        second = Run(self.script, params=self.params)
+        second.derive("value", "value.txt", lambda path: path.write_text("wrong"),
+                      params={"scale": 3}, version="1")
+        self.assertEqual(second._manifest["artifacts"][-1]["rebuild_reasons"],
+                         ["parameters_changed"])
+        second.__exit__(None, None, None)
+
+        forced = Run(self.script, params=self.params)
+        forced.derive("value", "value.txt", lambda path: path.write_text("forced"),
+                      params={"scale": 3}, version="1", force=True)
+        self.assertEqual(forced._manifest["artifacts"][-1]["rebuild_reasons"], ["forced"])
+        forced.__exit__(None, None, None)
+
+        resumed = Run(self.script, params=self.params)
+        resumed.derive("value", "value.txt", lambda path: path.write_text("wrong"),
+                       params={"scale": 3}, version="1")
+        self.assertEqual(resumed._manifest["artifacts"][-1]["rebuild_reasons"], [])
+        resumed.__exit__(None, None, None)
+
+    def test_derive_many_records_rebuild_reason(self):
+        with Run(self.script, params=self.params) as first:
+            self._derive(first, [1], lambda item: str(item))
+        second = Run(self.script, params=self.params)
+        self._derive(second, [1], lambda item: str(item), scale=4)
+        item = next(record for record in second._manifest["artifacts"]
+                    if record.get("logical_name") == "item-1")
+        self.assertEqual(item["rebuild_reasons"], ["parameters_changed"])
+        second.__exit__(None, None, None)
+
 
 if __name__ == "__main__":
     unittest.main()

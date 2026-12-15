@@ -212,6 +212,8 @@ class Run:
         destination.parent.mkdir(parents=True, exist_ok=True)
         previous = self._old_artifacts.get(f"cache:{name}")
         reused = False
+        rebuild_reasons = self._rebuild_reasons(
+            previous, dependency_state, params, version, force)
         dependency_names = {item.get("name") for item in dependency_state}
         archive_metadata_changed = any(name in self._integrity_changes for name in ("source", "parameters"))
         changed_dependency = bool(dependency_names.intersection(self._integrity_changes))
@@ -227,14 +229,18 @@ class Run:
             if not destination.is_file():
                 raise RuntimeError(f"Builder for {name!r} did not create {destination}")
             self._manifest["rebuilt"].append(name)
+            if not rebuild_reasons:
+                rebuild_reasons = ["cache_unavailable"]
         else:
             self._manifest["reused"].append(name)
+            rebuild_reasons = []
         digest = _sha256(destination)
         record = {"role": "cache", "logical_name": name,
                   "path": destination.relative_to(self._work).as_posix(),
                   "size_bytes": destination.stat().st_size, "sha256": digest,
                   "fingerprint": fingerprint, "dependencies": dependency_state,
-                  "params": _jsonable(dict(params or {})), "reused": reused}
+                  "params": _jsonable(dict(params or {})), "version": version,
+                  "reused": reused, "rebuild_reasons": rebuild_reasons}
         self._manifest["artifacts"].append(record)
         self._registered[name] = record
         self._checkpoint([record["path"]])
@@ -270,6 +276,8 @@ class Run:
             dependency_state = list(common_dependencies)
             fingerprint = self._fingerprint(dependency_state, item_params, version)
             previous = self._old_artifacts.get(f"cache:{item_name}")
+            rebuild_reasons = self._rebuild_reasons(
+                previous, dependency_state, item_params, version, force)
             can_reuse = (
                 not force
                 and previous is not None
@@ -289,12 +297,12 @@ class Run:
                     reused = True
             if reused:
                 record = self._cache_record(item_name, destination, fingerprint,
-                                            dependency_state, item_params, True)
+                                            dependency_state, item_params, version, True, [])
                 self._register_cache_record(record)
                 results[item] = destination
             else:
                 pending.append((item, item_name, destination, fingerprint,
-                                dependency_state, item_params))
+                                dependency_state, item_params, rebuild_reasons))
 
         failures = []
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -302,14 +310,15 @@ class Run:
             for entry in pending:
                 futures[executor.submit(build, entry[0])] = entry
             for future in as_completed(futures):
-                item, item_name, destination, fingerprint, dependency_state, item_params = futures[future]
+                item, item_name, destination, fingerprint, dependency_state, item_params, rebuild_reasons = futures[future]
                 try:
                     built = future.result()
                     self._write_derived_value(destination, built)
                     if not destination.is_file():
                         raise RuntimeError(f"Builder for {item_name!r} did not create an artifact")
                     record = self._cache_record(item_name, destination, fingerprint,
-                                                dependency_state, item_params, False)
+                                                dependency_state, item_params, version, False,
+                                                rebuild_reasons or ["cache_unavailable"])
                     self._register_cache_record(record)
                     results[item] = destination
                 except Exception as error:
@@ -470,6 +479,34 @@ class Run:
         return _json_hash({"script": self._script_hash, "version": version,
                            "dependencies": dependency_state, "params": params or {}})
 
+    def _rebuild_reasons(self, previous: dict[str, Any] | None,
+                         dependencies: list[dict[str, Any]],
+                         params: Mapping[str, Any] | None, version: str,
+                         force: bool) -> list[str]:
+        """Return the cache-miss causes visible from the current and prior manifests."""
+        if force:
+            return ["forced"]
+        if previous is None:
+            return ["new_artifact"]
+        reasons = []
+        previous_manifest = self._previous["manifest"] if self._previous else {}
+        if previous_manifest.get("script_sha256") != self._script_hash:
+            reasons.append("script_changed")
+        if previous_manifest.get("params_sha256") != self._params_hash:
+            reasons.append("parameter_file_changed")
+        if _jsonable(dict(previous.get("params", {}))) != _jsonable(dict(params or {})):
+            reasons.append("parameters_changed")
+        old_dependencies = previous.get("dependencies")
+        if old_dependencies is not None and old_dependencies != dependencies:
+            reasons.append("dependencies_changed")
+        if previous.get("version") is not None and str(previous["version"]) != str(version):
+            reasons.append("version_changed")
+        if previous.get("logical_name") in self._integrity_changes:
+            reasons.append("artifact_modified")
+        elif not self._previous_artifact_is_intact(previous):
+            reasons.append("artifact_modified")
+        return reasons
+
     def _dependency_state(self, dependencies: Iterable[str | os.PathLike[str]]) -> list[dict[str, Any]]:
         state = []
         for dependency in dependencies:
@@ -506,12 +543,14 @@ class Run:
 
     def _cache_record(self, name: str, destination: Path, fingerprint: str,
                       dependency_state: list[dict[str, Any]],
-                      params: Mapping[str, Any] | None, reused: bool) -> dict[str, Any]:
+                      params: Mapping[str, Any] | None, version: str, reused: bool,
+                      rebuild_reasons: list[str]) -> dict[str, Any]:
         return {"role": "cache", "logical_name": name,
                 "path": destination.relative_to(self._work).as_posix(),
                 "size_bytes": destination.stat().st_size, "sha256": _sha256(destination),
                 "fingerprint": fingerprint, "dependencies": dependency_state,
-                "params": _jsonable(dict(params or {})), "reused": reused}
+                "params": _jsonable(dict(params or {})), "version": version,
+                "reused": reused, "rebuild_reasons": rebuild_reasons}
 
     def _register_cache_record(self, record: dict[str, Any]) -> None:
         with self._manifest_lock:

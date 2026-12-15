@@ -381,6 +381,14 @@ run.reused_steps
 run.rebuilt_steps
 ```
 
+Each derived artifact record in `manifest.json` also has `rebuild_reasons`.
+Rebuilt artifacts list causes such as `new_artifact`, `forced`,
+`script_changed`, `parameter_file_changed`, `parameters_changed`,
+`dependencies_changed`, `version_changed`, `artifact_modified`, or
+`cache_unavailable`. Reused artifacts have an empty list. A script edit is
+reported for every affected step because the full experiment script hash is
+part of each step fingerprint.
+
 The manifest is atomically checkpointed after each input, derived artifact, and
 output is registered. If a process stops unexpectedly, the next run can reuse
 completed artifacts from that interrupted run. `derive_many` applies the same
