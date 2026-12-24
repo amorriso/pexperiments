@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -16,6 +17,18 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urlparse
 
 import yaml
+
+
+def _copy_archive_file(source: str | os.PathLike[str], target: Path) -> None:
+    """Require the bytes, but allow shares that restrict metadata updates."""
+    shutil.copyfile(source, target)
+    try:
+        shutil.copystat(source, target)
+    except OSError as exc:
+        if not isinstance(exc, PermissionError) and exc.errno not in {
+            errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS,
+        }:
+            raise
 
 
 def _sha256(path: Path) -> str:
@@ -184,7 +197,7 @@ class Run:
         if copy:
             archived = self._work / "inputs" / _safe_name(logical_name)
             archived.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, archived)
+            _copy_archive_file(source, archived)
             relative = archived.relative_to(self._work).as_posix()
         record = {"role": "input", "logical_name": logical_name, "path": relative,
                   "original_path": str(source), "copied": copy, "size_bytes": source.stat().st_size,
@@ -222,7 +235,7 @@ class Run:
                 self._previous_artifact_is_intact(previous)):
             prior_path = self._materialize_previous(previous)
             if prior_path:
-                shutil.copy2(prior_path, destination)
+                _copy_archive_file(prior_path, destination)
                 reused = True
         if not reused:
             build(destination)
@@ -293,7 +306,7 @@ class Run:
             if can_reuse:
                 old_path = self._materialize_previous(previous)
                 if old_path:
-                    shutil.copy2(old_path, destination)
+                    _copy_archive_file(old_path, destination)
                     reused = True
             if reused:
                 record = self._cache_record(item_name, destination, fingerprint,
@@ -344,7 +357,7 @@ class Run:
         target = self._work / "outputs" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         if source != target:
-            shutil.copy2(source, target)
+            _copy_archive_file(source, target)
         digest = _sha256(target)
         record = {"role": "output", "logical_name": name or source.name,
                   "path": target.relative_to(self._work).as_posix(), "size_bytes": target.stat().st_size,
@@ -468,7 +481,7 @@ class Run:
     def _copy_source(self, source: Path, name: str, role: str) -> None:
         target = self._work / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        _copy_archive_file(source, target)
         digest = _sha256(target)
         self._manifest["artifacts"].append({"role": role, "logical_name": role,
             "path": name, "size_bytes": target.stat().st_size, "sha256": digest,
@@ -537,7 +550,7 @@ class Run:
         elif isinstance(value, str):
             destination.write_text(value, encoding="utf-8")
         elif isinstance(value, os.PathLike):
-            shutil.copy2(value, destination)
+            _copy_archive_file(value, destination)
         else:
             raise TypeError("derive_many builders must return bytes, text, or a file path")
 

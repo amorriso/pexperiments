@@ -1,6 +1,8 @@
+import errno
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -31,6 +33,40 @@ class DeriveManyTests(unittest.TestCase):
             params=lambda item: {"item": item, "scale": scale},
             depends_on=[watermark], max_workers=2,
         )
+
+    def test_restricted_metadata_preserves_archives_and_cache_reuse(self):
+        source = self.root / "sample.bin"
+        source.write_bytes(b"sample\x00data")
+        built = []
+        with patch("shutil.copystat", side_effect=PermissionError(errno.EPERM, "denied")):
+            for attempt in range(2):
+                with Run(self.script, params=self.params) as run:
+                    archived = run.input(source)
+                    result = run.derive("single", "single.bin",
+                                        lambda path: path.write_bytes(archived.read_bytes()),
+                                        depends_on=[archived])
+                    batch = self._derive(run, [1], lambda item: built.append(item) or source)
+                    output = run.output(result)
+                    self.assertEqual((run.path / "source/script.py").read_bytes(), self.script.read_bytes())
+                    self.assertEqual((run.path / "source/params.yaml").read_bytes(), self.params.read_bytes())
+                    for path in (archived, batch[1], output):
+                        self.assertEqual(path.read_bytes(), source.read_bytes())
+                    if attempt:
+                        self.assertTrue({"single", "item-1"}.issubset(run.reused_steps))
+        self.assertEqual(built, [1])
+
+    def test_unsupported_metadata_is_optional(self):
+        with patch("shutil.copystat", side_effect=OSError(errno.ENOTSUP, "unsupported")):
+            with Run(self.script, params=self.params) as run:
+                self.assertEqual((run.path / "source/script.py").read_bytes(), self.script.read_bytes())
+
+    def test_data_permission_errors_and_metadata_io_errors_propagate(self):
+        for operation, code in [("copyfile", errno.EACCES), ("copystat", errno.EIO)]:
+            with self.subTest(operation=operation), Run(self.script, params=self.params) as run:
+                with patch("shutil." + operation, side_effect=OSError(code, "failure")):
+                    with self.assertRaises(OSError) as caught:
+                        run.output(self.script)
+                self.assertEqual(caught.exception.errno, code)
 
     def test_interrupted_run_checkpoints_and_reuses_completed_items(self):
         first = Run(self.script, params=self.params)

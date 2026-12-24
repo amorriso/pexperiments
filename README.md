@@ -164,6 +164,11 @@ runs/<run-id>/
 For a version with a separate input CSV, see
 [`examples/mean_experiment.py`](examples/mean_experiment.py).
 
+On network shares that restrict timestamp or permission changes, archive
+copies keep the file contents and use the metadata the filesystem allows.
+Checksums and cache reuse depend on the contents. File read and write
+errors still stop the run.
+
 ## How selective reruns work
 
 With `run-again: true`, your script runs from the top each time. For each
